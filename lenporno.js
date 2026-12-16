@@ -1,6 +1,6 @@
 /**
  * Lampa плагин: Ленпорно (каталог видео с lenporno)
- * v0.1.0 — первая тестовая версия
+ * v0.1.1 — диагностика + data-src
  *
  * УСТАНОВКА:
  * 1. Залей этот файл на любой статический хостинг (например GitHub Pages),
@@ -85,7 +85,10 @@
             var href = decode(m[1]);
             var body = m[2];
 
-            var img = body.match(/<img[^>]+src=["']([^"']+)["']/i);
+            var imgTag = body.match(/<img\b[^>]*>/i);
+            if (!imgTag) continue;
+            var img = imgTag[0].match(/data-(?:src|original)=["']([^"']+)["']/i)
+                   || imgTag[0].match(/src=["']([^"']+)["']/i);
             if (!img) continue;
 
             // фильтр мусора: пропускаем ссылки без цифр в слаге (меню, теги, страницы)
@@ -209,7 +212,10 @@
                         cardClass: function (elem) { return new Card(elem); }
                     };
                     if (data.results.length) status.append(cat.id, data);
-                    else status.error();
+                    else {
+                        log('раздел пуст, первые 300 символов:', html.replace(/\s+/g, ' ').slice(0, 300));
+                        status.error();
+                    }
                 }, status.error.bind(status), false, { dataType: 'text' });
             });
         },
@@ -376,12 +382,70 @@
         });
     }
 
+
+    /* ========================= ДИАГНОСТИКА ========================== */
+
+    function runDiagnostics() {
+        var cat = CATEGORIES[0];
+
+        Lampa.Loading.start();
+
+        network.silent(wrap(pageUrl(cat, 1)), function (str) {
+            Lampa.Loading.stop();
+
+            var html = String(str);
+            var items = parseList(html, cat);
+            var hrefs = html.match(/href="([^"]+)"/g) || [];
+
+            var lines = [];
+            lines.push('Адрес: ' + pageUrl(cat, 1));
+            lines.push('HTML получено: ' + html.length + ' символов');
+            lines.push('Карточек найдено: ' + items.length);
+            lines.push('Всего ссылок на странице: ' + hrefs.length);
+            lines.push('--- начало страницы ---');
+            lines.push(html.replace(/\s+/g, ' ').slice(0, 500));
+            lines.push('--- первые ссылки ---');
+            hrefs.slice(0, 15).forEach(function (h) { lines.push(h); });
+
+            var select = [];
+            lines.forEach(function (t) {
+                // режем длинные строки, чтобы влезали на экран
+                for (var i = 0; i < t.length; i += 88) {
+                    select.push({ title: t.slice(i, i + 88) });
+                }
+            });
+
+            Lampa.Select.show({
+                title: 'Диагностика lenporno',
+                items: select,
+                onBack: function () {
+                    Lampa.Controller.toggle('content');
+                }
+            });
+        }, function (a, e) {
+            Lampa.Loading.stop();
+            var err = 'Неизвестная ошибка';
+            try { err = network.errorDecode(a, e); } catch (er) {}
+            Lampa.Select.show({
+                title: 'Ошибка запроса',
+                items: [
+                    { title: 'Сайт не отвечает или блокирует (CORS)' },
+                    { title: String(err).slice(0, 88) },
+                    { title: 'HTTP ' + ((a && a.status) || '?') }
+                ],
+                onBack: function () {
+                    Lampa.Controller.toggle('content');
+                }
+            });
+        }, false, { dataType: 'text' });
+    }
+
     /* ========================== РЕГИСТРАЦИЯ ========================== */
 
     function startPlugin() {
         var manifest = {
             type: 'video',
-            version: '0.1.0',
+            version: '0.1.1',
             name: 'Ленпорно',
             description: 'Каталог видео с lenporno',
             component: 'lenporno'
@@ -418,6 +482,10 @@
                     component: 'lenporno_main',
                     page: 1
                 });
+            });
+
+            button.on('hover:long', function () {
+                runDiagnostics();
             });
 
             $('.menu .menu__list').eq(0).append(button);
