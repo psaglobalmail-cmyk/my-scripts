@@ -1,6 +1,6 @@
 /**
  * Lampa плагин: Ленпорно (каталог видео с lenporno)
- * v0.1.1 — диагностика + data-src
+ * v0.1.2 — прокси по умолчанию
  *
  * УСТАНОВКА:
  * 1. Залей этот файл на любой статический хостинг (например GitHub Pages),
@@ -19,9 +19,10 @@
     // Основной домен (если зеркало сменится — поменяй здесь)
     var BASE = 'https://my.lenporno.live';
 
-    // Если Lampa запускается в браузере и сайт блокирует CORS,
-    // впиши сюда прокси, например: 'https://corsproxy.io/?url='
-    var PROXY = '';
+    // Прокси для запросов к сайту (обход CORS/блокировок).
+    // '' — напрямую; 'https://api.allorigins.win/raw?url=' — через публичный прокси.
+    // Если прокси отвалится — просто впиши другой.
+    var PROXY = 'https://api.allorigins.win/raw?url=';
 
     // Логи в консоль (удобно для отладки: F12 → Console)
     var DEBUG = true;
@@ -445,7 +446,7 @@
     function startPlugin() {
         var manifest = {
             type: 'video',
-            version: '0.1.1',
+            version: '0.1.2',
             name: 'Ленпорно',
             description: 'Каталог видео с lenporno',
             component: 'lenporno'
