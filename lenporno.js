@@ -1,30 +1,14 @@
 /**
- * Lampa plugin: «Lampa Adult» v0.5.0
+ * Lampa plugin: «Lampa Adult» v0.5.1
  *
- * Что нового:
- * - Автоматический подбор зеркал для каждого источника (пул)
- * - Авто-загрузка списка зеркал из внешнего URL (GitHub Gist / raw)
- * - Запоминание последнего рабочего зеркала per-source
- * - Приоритет прокси для «сложных» источников (Pornhub/HQPorner/Eporner/Tizam)
- * - Улучшенные парсеры HQPorner / Eporner
- * - Расширенная диагностика (активное зеркало + refresh)
+ * Изменения:
+ * - + Тестовый источник XVideos (проверка парсера вне Lenporno)
+ * - + Прокси codetabs (часто работает, когда другие мертвы)
+ * - + Починено сохранение "последний успешный режим" в диагностике
+ * - + Tizam тестируется по корню (отличить 404 пути от мёртвого зеркала)
+ * - + Короткие ответы показываются с превью (Cloudflare, 502, и т.п.)
  *
- * === НАСТРОЙКА АВТО-ОБНОВЛЕНИЯ ЗЕРКАЛ ===
- * 1) Создайте GitHub Gist (или любой публичный URL) с JSON:
- *    {
- *      "sources": {
- *        "lenporno": ["https://my.lenporno.live", "https://lenporno.live"],
- *        "tizam":    ["https://big.tizam.ru", "https://tizam.org"],
- *        "hqporner": ["https://hqporner.com"],
- *        "eporner":  ["https://www.eporner.com"],
- *        "pornhub":  ["https://www.pornhub.com"]
- *      }
- *    }
- * 2) Возьмите raw-ссылку на Gist
- * 3) Вставьте её в MIRROR_LIST_URL ниже
- *
- * Если MIRROR_LIST_URL пустой — используются встроенные зеркала (fallback).
- * Список перезагружается раз в 24 часа автоматически.
+ * Авто-зеркала: MIRROR_LIST_URL (JSON на GitHub Gist, см. комментарии ниже)
  */
 (function () {
     'use strict';
@@ -32,26 +16,28 @@
     if (window.plugin_dosug_ready) return;
     window.plugin_dosug_ready = true;
 
-    var VERSION = '0.5.0';
+    var VERSION = '0.5.1';
     var DEBUG = true;
     var CACHE_TTL = 3 * 60 * 1000;
     var MIRROR_TTL = 24 * 60 * 60 * 1000;
     var MAX_ITEMS = 72;
     var REQUEST_TIMEOUT = 12000;
 
-    // ==== ВНЕШНИЙ URL СПИСКА ЗЕРКАЛ ====
-    var MIRROR_LIST_URL = ''; // например: 'https://gist.githubusercontent.com/USER/HASH/raw/mirrors.json'
+    // URL для авто-обновления списка зеркал (JSON). Оставь пустым — используются встроенные.
+    // Формат: {"sources": {"lenporno": ["url1", "url2"], "tizam": ["..."], ...}}
+    var MIRROR_LIST_URL = '';
 
-    var STORAGE_SOURCE = 'dosug_v050_source';
-    var STORAGE_MODE = 'dosug_v050_network_mode';
-    var STORAGE_LAST_MODE = 'dosug_v050_last_success_mode';
-    var STORAGE_MIRRORS = 'dosug_v050_mirrors';
-    var STORAGE_ACTIVE_MIRROR = 'dosug_v050_active_mirror_';
+    var STORAGE_SOURCE = 'dosug_v051_source';
+    var STORAGE_MODE = 'dosug_v051_network_mode';
+    var STORAGE_LAST_MODE = 'dosug_v051_last_success_mode';
+    var STORAGE_MIRRORS = 'dosug_v051_mirrors';
+    var STORAGE_ACTIVE_MIRROR = 'dosug_v051_active_mirror_';
 
     var PROXIES = {
         cors: function (u) { return 'https://proxy.cors.dev/' + u; },
         allorigins: function (u) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u); },
-        corsproxy: function (u) { return 'https://corsproxy.io/?' + encodeURIComponent(u); }
+        corsproxy: function (u) { return 'https://corsproxy.io/?' + encodeURIComponent(u); },
+        codetabs: function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); }
     };
 
     var cache = {};
@@ -66,6 +52,13 @@
                 { id: 'popular', title: 'Популярное', path: '/most-popular/' },
                 { id: 'best', title: 'Лучшее', path: '/the-best/' },
                 { id: 'hd', title: 'Full HD', path: '/full-hd/' }
+            ]
+        },
+        {
+            id: 'xvideos', name: 'XVideos', exp: true, preferProxy: false,
+            mirrors: ['https://www.xvideos.com'],
+            groups: [
+                { id: 'best', title: 'Лучшее', path: '/best' }
             ]
         },
         {
@@ -207,7 +200,6 @@
         callback = callback || function () {};
         var stored = loadMirrorsFromStorage();
         if (stored) mergeMirrors(stored);
-
         if (!MIRROR_LIST_URL) return callback();
 
         var now = Date.now();
@@ -219,9 +211,7 @@
                 data.ts = now;
                 saveMirrorsToStorage(data);
                 mergeMirrors(data);
-                log('mirrors refreshed from remote:', Object.keys(data.sources).length, 'sources');
-            } else {
-                log('mirror refresh failed, using built-in/stored');
+                log('mirrors refreshed:', Object.keys(data.sources).length, 'sources');
             }
             callback();
         });
@@ -243,8 +233,8 @@
     function getModes(src) {
         var m = sGet(STORAGE_MODE, 'auto');
         if (m !== 'auto') return [m];
-        if (src && src.preferProxy) return ['cors', 'allorigins', 'corsproxy', 'direct'];
-        return ['direct', 'cors', 'allorigins', 'corsproxy'];
+        if (src && src.preferProxy) return ['cors', 'codetabs', 'allorigins', 'corsproxy', 'direct'];
+        return ['direct', 'cors', 'codetabs', 'allorigins', 'corsproxy'];
     }
 
     function reqSingle(url, mode, ok, err) {
@@ -263,14 +253,8 @@
         }, false, { dataType: 'text', timeout: REQUEST_TIMEOUT });
     }
 
-    /**
-     * Запрос с автоматическим перебором зеркал и режимов.
-     * Сначала пробуем активное зеркало, потом остальные из пула.
-     * Для каждого зеркала — по очереди все доступные режимы (direct/прокси).
-     */
     function requestWithMirrors(src, pathBuilder, onOk, onErr, opts) {
         opts = opts || {};
-
         var mirrors = src.mirrors.slice();
         var active = getActiveMirror(src);
         var idx = mirrors.indexOf(active);
@@ -286,7 +270,7 @@
         var lastErr = 'Нет рабочих зеркал';
 
         function tryMirror() {
-            if (mi >= mirrors.length) return onErr && onErr(lastErr);
+            if (mi >= mirrors.length) return onErr && onErr(src.name + ': ' + lastErr);
             var base = mirrors[mi++];
             var url = pathBuilder(base);
 
@@ -346,6 +330,7 @@
 
         if (src.id === 'pornhub') return /view_video\.php\?[^"']*viewkey=/i.test(h);
         if (src.id === 'eporner') return /\/video-[a-z0-9]+/i.test(h);
+        if (src.id === 'xvideos') return /\/video\.?[0-9]{5,}\/[a-z0-9_-]+/i.test(clean);
         if (src.id === 'hqporner') {
             if (/^\/(?:hdporn\/?$|hdporn\/\d+\/?$|top\/?$|best\/?$|category\/?$|categories\/?$|pornstars\/?$|channels\/?$|search\/?$|page\/\d+\/?$)/i.test(clean)) return false;
             return /\/(?:video|hdporn)\/[^/]+\.html/i.test(clean) ||
@@ -424,6 +409,7 @@
             if (src.id === 'lenporno' || src.id === 'tizam') return base + '/search/?text=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
             if (src.id === 'eporner') return base + '/search/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
             if (src.id === 'hqporner') return base + '/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            if (src.id === 'xvideos') return base + '/?k=' + encodeURIComponent(search) + (page > 1 ? '&p=' + page : '');
             return base + '/video/search?search=' + encodeURIComponent(search) + '&page=' + page;
         }
         if (src.id === 'hqporner') {
@@ -431,6 +417,7 @@
             if (bp !== '/' && bp.charAt(bp.length - 1) !== '/') bp += '/';
             return base + (page <= 1 ? bp : (bp === '/' ? '/page/' + page + '/' : bp + page + '/'));
         }
+        if (src.id === 'xvideos') return base + group.path + (page > 1 ? '/' + page : '');
         if (src.id === 'lenporno' || src.id === 'eporner' || src.id === 'tizam') return base + group.path + (page > 1 ? page + '/' : '');
         return base + group.path + (group.path.indexOf('?') >= 0 ? '&' : '?') + 'page=' + page;
     }
@@ -452,6 +439,9 @@
         while ((m = re2.exec(s))) add(m[2], m[1]);
         var re3 = /(?:file|src|videoUrl|url)\s*[:=]\s*["']([^"']+)["'][^}]{0,800}?(?:label|quality)\s*[:=]\s*["']?(\d{3,4})(?:p)?["']?/gi;
         while ((m = re3.exec(s))) add(m[1], m[2] + 'p');
+        // XVideos: html5player.setVideoUrlHigh('...'), setVideoUrlLow('...')
+        var reXv = /setVideoUrl\w*\s*\(\s*['"]([^'"]+)['"]/gi;
+        while ((m = reXv.exec(s))) add(m[1]);
         var re4 = /https?:\\?\/?\\?\/?[^\s"'<>\\]+?\.(?:m3u8|mp4|m4v|mpd)(?:\?[^\s"'<>\\]*)?/gi;
         while ((m = re4.exec(s))) add(m[0]);
         var iframeMatch = s.match(/<iframe\b[^>]*src=["']([^"']+)["']/i);
@@ -612,7 +602,7 @@
 
     function showRootMenu() {
         var src = getSource(), mode = sGet(STORAGE_MODE, 'auto');
-        var mNames = { auto: 'Авто', direct: 'Напрямую', cors: 'cors.dev', allorigins: 'AllOrigins', corsproxy: 'corsproxy.io' };
+        var mNames = { auto: 'Авто', direct: 'Напрямую', cors: 'cors.dev', codetabs: 'codetabs', allorigins: 'AllOrigins', corsproxy: 'corsproxy.io' };
         select('Lampa Adult · ' + VERSION, [
             { title: '▶ Открыть каталог (' + src.name + ' · ' + src.groups[0].title + ')', a: 'cat' },
             { title: 'Источник: ' + src.name + (src.exp ? ' (эксп.)' : ''), a: 'src' },
@@ -668,6 +658,7 @@
             { title: 'Авто (рекомендуется)', m: 'auto' },
             { title: 'Только напрямую', m: 'direct' },
             { title: 'Только cors.dev', m: 'cors' },
+            { title: 'Только codetabs', m: 'codetabs' },
             { title: 'Только AllOrigins', m: 'allorigins' },
             { title: 'Только corsproxy.io', m: 'corsproxy' }
         ], function (it) {
@@ -689,9 +680,12 @@
 
     function runDiagnostics() {
         var tests = SOURCES.map(function (s) {
+            var base = getActiveMirror(s);
+            // Tizam: тестим корень, чтобы отличить 404 пути от мёртвого зеркала
+            var url = (s.id === 'tizam') ? (base + '/') : pageUrl(s, base, s.groups[0], 1, '');
             return {
-                label: s.name + ' · active ' + getActiveMirror(s),
-                url: pageUrl(s, getActiveMirror(s), s.groups[0], 1, ''),
+                label: s.name + ' · ' + base,
+                url: url,
                 mode: s.preferProxy ? 'cors' : 'direct',
                 src: s
             };
@@ -703,15 +697,20 @@
         tests.forEach(function (t, i) {
             reqSingle(t.url, t.mode, function (body) {
                 var html = String(body || '');
-                if (isChallenge(html)) results[i] = t.label + ' — Cloudflare (' + html.length + ' симв.)';
-                else {
+                if (isChallenge(html)) {
+                    results[i] = t.label + ' [' + t.mode + '] — Cloudflare (' + html.length + ')';
+                } else {
                     var cards = parseCards(html, t.src, getActiveMirror(t.src));
-                    results[i] = t.label + ' — HTML: ' + html.length + ' · карточек: ' + cards.length;
+                    var preview = (html.length < 1000 && html.length > 0)
+                        ? ' · «' + html.slice(0, 80).replace(/\s+/g, ' ') + '»'
+                        : '';
+                    results[i] = t.label + ' [' + t.mode + '] — HTML: ' + html.length + ' · карточек: ' + cards.length + preview;
+                    if (cards.length) sSet(STORAGE_LAST_MODE, t.mode);   // ФИКС: сохраняем при успехе
                     if (!firstCard && t.src.id === 'lenporno' && cards.length) firstCard = cards[0];
                 }
                 finish();
             }, function (err) {
-                results[i] = t.label + ' — ОШИБКА: ' + String(err || 'нет ответа').slice(0, 80);
+                results[i] = t.label + ' [' + t.mode + '] — ОШИБКА: ' + String(err || '?').slice(0, 60);
                 finish();
             });
         });
@@ -721,16 +720,14 @@
             Lampa.Loading.stop();
             var items = results.map(function (r) { return { title: r }; });
             items.push({ title: 'Последний успешный режим: ' + sGet(STORAGE_LAST_MODE, 'пока нет') });
-            items.push({ title: 'Источник списка зеркал: ' + (MIRROR_LIST_URL || 'встроенный (offline)') });
+            items.push({ title: 'Источник зеркал: ' + (MIRROR_LIST_URL || 'встроенный') });
             if (firstCard) items.push({ title: '▶ Открыть первую карточку (тест)', a: 'play', card: firstCard });
-            items.push({ title: '↻ Повторить диагностику', a: 'retry' });
-            items.push({ title: '↻ Обновить зеркала с сервера', a: 'refresh' });
-            select('Диагностика · Lampa Adult ' + VERSION, items, function (it) {
+            items.push({ title: '↻ Повторить', a: 'retry' });
+            items.push({ title: '↻ Обновить зеркала', a: 'refresh' });
+            select('Диагностика · ' + VERSION, items, function (it) {
                 if (it.a === 'play' && it.card) playVideo(it.card);
                 else if (it.a === 'retry') runDiagnostics();
-                else if (it.a === 'refresh') {
-                    refreshMirrorsIfStale(true, function () { runDiagnostics(); });
-                }
+                else if (it.a === 'refresh') refreshMirrorsIfStale(true, runDiagnostics);
             });
         }
     }
@@ -760,7 +757,7 @@
     function startPlugin() {
         if (Lampa.Manifest) Lampa.Manifest.plugins = {
             type: 'video', version: VERSION, name: 'Lampa Adult',
-            description: 'Lenporno + Tizam / HQPorner / Eporner / Pornhub (авто-зеркала)',
+            description: 'Lenporno + XVideos(test) / Tizam / HQPorner / Eporner / Pornhub',
             component: 'dosug'
         };
         injectStyles();
@@ -769,11 +766,8 @@
             Lampa.Component.add('dosug_category', component_category);
         }
 
-        // Загружаем сохранённый пул зеркал (без сети) — мержим со встроенными
         var stored = loadMirrorsFromStorage();
         if (stored) mergeMirrors(stored);
-
-        // Фоновое обновление (не блокирующее)
         refreshMirrorsIfStale(false, function () {});
 
         Lampa.Template.add('dosug_card',
