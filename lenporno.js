@@ -1,7 +1,30 @@
 /**
- * Lampa plugin: «Lampa Adult» v0.4.3 (облегчённая версия)
- * Основной источник: Lenporno
- * Дополнительно: Eporner, HQPorner, Tizam (big.tizam.ru), Pornhub
+ * Lampa plugin: «Lampa Adult» v0.5.0
+ *
+ * Что нового:
+ * - Автоматический подбор зеркал для каждого источника (пул)
+ * - Авто-загрузка списка зеркал из внешнего URL (GitHub Gist / raw)
+ * - Запоминание последнего рабочего зеркала per-source
+ * - Приоритет прокси для «сложных» источников (Pornhub/HQPorner/Eporner/Tizam)
+ * - Улучшенные парсеры HQPorner / Eporner
+ * - Расширенная диагностика (активное зеркало + refresh)
+ *
+ * === НАСТРОЙКА АВТО-ОБНОВЛЕНИЯ ЗЕРКАЛ ===
+ * 1) Создайте GitHub Gist (или любой публичный URL) с JSON:
+ *    {
+ *      "sources": {
+ *        "lenporno": ["https://my.lenporno.live", "https://lenporno.live"],
+ *        "tizam":    ["https://big.tizam.ru", "https://tizam.org"],
+ *        "hqporner": ["https://hqporner.com"],
+ *        "eporner":  ["https://www.eporner.com"],
+ *        "pornhub":  ["https://www.pornhub.com"]
+ *      }
+ *    }
+ * 2) Возьмите raw-ссылку на Gist
+ * 3) Вставьте её в MIRROR_LIST_URL ниже
+ *
+ * Если MIRROR_LIST_URL пустой — используются встроенные зеркала (fallback).
+ * Список перезагружается раз в 24 часа автоматически.
  */
 (function () {
     'use strict';
@@ -9,15 +32,21 @@
     if (window.plugin_dosug_ready) return;
     window.plugin_dosug_ready = true;
 
-    var VERSION = '0.4.3';
+    var VERSION = '0.5.0';
     var DEBUG = true;
     var CACHE_TTL = 3 * 60 * 1000;
+    var MIRROR_TTL = 24 * 60 * 60 * 1000;
     var MAX_ITEMS = 72;
-    var REQUEST_TIMEOUT = 14000;
+    var REQUEST_TIMEOUT = 12000;
 
-    var STORAGE_SOURCE = 'dosug_v043_source';
-    var STORAGE_MODE = 'dosug_v043_network_mode';
-    var STORAGE_LAST_MODE = 'dosug_v043_last_success_mode';
+    // ==== ВНЕШНИЙ URL СПИСКА ЗЕРКАЛ ====
+    var MIRROR_LIST_URL = ''; // например: 'https://gist.githubusercontent.com/USER/HASH/raw/mirrors.json'
+
+    var STORAGE_SOURCE = 'dosug_v050_source';
+    var STORAGE_MODE = 'dosug_v050_network_mode';
+    var STORAGE_LAST_MODE = 'dosug_v050_last_success_mode';
+    var STORAGE_MIRRORS = 'dosug_v050_mirrors';
+    var STORAGE_ACTIVE_MIRROR = 'dosug_v050_active_mirror_';
 
     var PROXIES = {
         cors: function (u) { return 'https://proxy.cors.dev/' + u; },
@@ -30,7 +59,8 @@
 
     var SOURCES = [
         {
-            id: 'lenporno', name: 'Lenporno', base: 'https://my.lenporno.live', exp: false,
+            id: 'lenporno', name: 'Lenporno', exp: false, preferProxy: false,
+            mirrors: ['https://my.lenporno.live', 'https://lenporno.live'],
             groups: [
                 { id: 'new', title: 'Новинки', path: '/new-update/' },
                 { id: 'popular', title: 'Популярное', path: '/most-popular/' },
@@ -39,7 +69,8 @@
             ]
         },
         {
-            id: 'tizam', name: 'Tizam', base: 'https://big.tizam.ru', exp: true,
+            id: 'tizam', name: 'Tizam', exp: true, preferProxy: true,
+            mirrors: ['https://big.tizam.ru', 'https://tizam.org', 'https://tizam.top'],
             groups: [
                 { id: 'new', title: 'Новинки', path: '/new/' },
                 { id: 'popular', title: 'Популярное', path: '/popular/' },
@@ -48,7 +79,8 @@
             ]
         },
         {
-            id: 'hqporner', name: 'HQPorner', base: 'https://hqporner.com', exp: true,
+            id: 'hqporner', name: 'HQPorner', exp: true, preferProxy: true,
+            mirrors: ['https://hqporner.com'],
             groups: [
                 { id: 'new', title: 'Новинки', path: '/' },
                 { id: 'popular', title: 'Топ', path: '/top/' },
@@ -57,7 +89,8 @@
             ]
         },
         {
-            id: 'eporner', name: 'Eporner', base: 'https://www.eporner.com', exp: true,
+            id: 'eporner', name: 'Eporner', exp: true, preferProxy: true,
+            mirrors: ['https://www.eporner.com'],
             groups: [
                 { id: 'new', title: 'Новинки', path: '/new/' },
                 { id: 'popular', title: 'Популярное', path: '/top/' },
@@ -66,7 +99,8 @@
             ]
         },
         {
-            id: 'pornhub', name: 'Pornhub', base: 'https://www.pornhub.com', exp: true,
+            id: 'pornhub', name: 'Pornhub', exp: true, preferProxy: true,
+            mirrors: ['https://www.pornhub.com'],
             groups: [
                 { id: 'new', title: 'Новинки', path: '/video?o=mr' },
                 { id: 'popular', title: 'Популярное', path: '/video?o=mv' },
@@ -76,10 +110,11 @@
         }
     ];
 
+    /* ---------------------------- UTILS ---------------------------- */
+
     function log() {
         if (DEBUG && window.console) console.log.apply(console, ['[Lampa Adult ' + VERSION + ']'].concat([].slice.call(arguments)));
     }
-
     function sGet(k, def) {
         try { var v = Lampa.Storage.get(k, def); return (v === undefined || v === null) ? def : v; } catch (e) { return def; }
     }
@@ -90,7 +125,6 @@
         for (var i = 0; i < SOURCES.length; i++) if (SOURCES[i].id === key) return SOURCES[i];
         return SOURCES[0];
     }
-
     function getGroup(src, id) {
         for (var i = 0; i < src.groups.length; i++) if (src.groups[i].id === id) return src.groups[i];
         return src.groups[0];
@@ -104,12 +138,10 @@
             .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(+n); })
             .replace(/&#x([0-9a-f]+);/gi, function (_, n) { return String.fromCharCode(parseInt(n, 16)); });
     }
-
     function attr(tag, name) {
         var m = String(tag || '').match(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i'));
         return m ? decode(m[1] || m[2] || m[3] || '') : '';
     }
-
     function abs(url, base) {
         if (!url) return '';
         url = decode(String(url).trim().replace(/^['"]|['"]$/g, ''));
@@ -120,11 +152,9 @@
         if (!host) return url;
         return url.charAt(0) === '/' ? host[1] + url : host[1] + '/' + url.replace(/^\.\//, '');
     }
-
     function text(v) {
         return decode(String(v || '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).trim();
     }
-
     function isChallenge(html) {
         var s = String(html || '').slice(0, 60000).toLowerCase();
         var head = s.slice(0, 2500);
@@ -132,9 +162,89 @@
             /^(?:\s|<[^>]+>)*(?:403 forbidden|forbidden|502 bad gateway|503 service unavailable|504 gateway timeout)/i.test(head);
     }
 
-    function getModes() {
+    /* ---------------------------- MIRRORS ---------------------------- */
+
+    function loadMirrorsFromStorage() {
+        try {
+            var raw = localStorage.getItem(STORAGE_MIRRORS);
+            if (!raw) return null;
+            var data = JSON.parse(raw);
+            return (data && data.sources) ? data : null;
+        } catch (e) { return null; }
+    }
+    function saveMirrorsToStorage(data) {
+        try { localStorage.setItem(STORAGE_MIRRORS, JSON.stringify(data)); } catch (e) {}
+    }
+    function mergeMirrors(remote) {
+        if (!remote || !remote.sources) return;
+        SOURCES.forEach(function (src) {
+            var list = remote.sources[src.id];
+            if (Array.isArray(list) && list.length) {
+                var merged = [];
+                list.forEach(function (u) { if (u && merged.indexOf(u) === -1) merged.push(String(u)); });
+                src.mirrors.forEach(function (u) { if (merged.indexOf(u) === -1) merged.push(u); });
+                src.mirrors = merged;
+            }
+        });
+    }
+    function fetchMirrorList(url, cb) {
+        var modes = ['direct', 'cors', 'allorigins'];
+        var i = 0;
+        function step() {
+            if (i >= modes.length) return cb(null);
+            var mode = modes[i++];
+            reqSingle(url, mode, function (body) {
+                try {
+                    var data = JSON.parse(body);
+                    if (data && data.sources) return cb(data);
+                } catch (e) {}
+                step();
+            }, function () { step(); });
+        }
+        step();
+    }
+    function refreshMirrorsIfStale(force, callback) {
+        callback = callback || function () {};
+        var stored = loadMirrorsFromStorage();
+        if (stored) mergeMirrors(stored);
+
+        if (!MIRROR_LIST_URL) return callback();
+
+        var now = Date.now();
+        var stale = !stored || !stored.ts || (now - stored.ts) > MIRROR_TTL;
+        if (!force && !stale) return callback();
+
+        fetchMirrorList(MIRROR_LIST_URL, function (data) {
+            if (data) {
+                data.ts = now;
+                saveMirrorsToStorage(data);
+                mergeMirrors(data);
+                log('mirrors refreshed from remote:', Object.keys(data.sources).length, 'sources');
+            } else {
+                log('mirror refresh failed, using built-in/stored');
+            }
+            callback();
+        });
+    }
+
+    function getActiveMirror(src) {
+        var key = STORAGE_ACTIVE_MIRROR + src.id;
+        var saved = sGet(key, '');
+        if (saved && src.mirrors.indexOf(saved) >= 0) return saved;
+        if (saved) sSet(key, '');
+        return src.mirrors[0];
+    }
+    function setActiveMirror(src, url) {
+        if (src.mirrors.indexOf(url) >= 0) sSet(STORAGE_ACTIVE_MIRROR + src.id, url);
+    }
+
+    /* ---------------------------- NETWORK ---------------------------- */
+
+    function getModes(src) {
         var m = sGet(STORAGE_MODE, 'auto');
-        return m === 'auto' ? ['direct', 'cors', 'allorigins', 'corsproxy'] : [m];
+        if (m !== 'auto') return [m];
+        if (src && src.preferProxy) return ['cors', 'allorigins', 'corsproxy', 'direct'];
+        return ['direct', 'cors', 'allorigins', 'corsproxy'];
     }
 
     function reqSingle(url, mode, ok, err) {
@@ -143,46 +253,74 @@
         var req = new RequestClass();
         var fn = req.native || req.quiet || req.silent;
         if (!fn) return err && err('Нет сетевого метода');
-
         fn.call(req, finalUrl, function (data) {
             ok(String(data == null ? '' : data));
         }, function (xhr, ex) {
             var msg = 'Сетевая ошибка';
-            try { msg = req.errorDecode ? req.errorDecode(xhr, ex) : msg; } catch (e) { if (xhr && xhr.status) msg += ' HTTP ' + xhr.status; }
+            try { msg = req.errorDecode ? req.errorDecode(xhr, ex) : msg; }
+            catch (e) { if (xhr && xhr.status) msg += ' HTTP ' + xhr.status; }
             if (err) err(msg);
         }, false, { dataType: 'text', timeout: REQUEST_TIMEOUT });
     }
 
-    function reqText(url, ok, err, opts) {
+    /**
+     * Запрос с автоматическим перебором зеркал и режимов.
+     * Сначала пробуем активное зеркало, потом остальные из пула.
+     * Для каждого зеркала — по очереди все доступные режимы (direct/прокси).
+     */
+    function requestWithMirrors(src, pathBuilder, onOk, onErr, opts) {
         opts = opts || {};
-        if (!opts.noCache && cache[url] && Date.now() - cache[url].ts <= CACHE_TTL) return ok(cache[url].data, 'cache');
 
-        var modes = getModes();
-        var last = sGet(STORAGE_LAST_MODE, '');
-        if (last && modes.indexOf(last) > 0) modes = [last].concat(modes.filter(function (m) { return m !== last; }));
+        var mirrors = src.mirrors.slice();
+        var active = getActiveMirror(src);
+        var idx = mirrors.indexOf(active);
+        if (idx > 0) { mirrors.splice(idx, 1); mirrors.unshift(active); }
 
-        var lastErr = 'Нет ответа';
-        (function step(i) {
-            if (i >= modes.length) return err && err(lastErr);
-            var mode = modes[i];
-            reqSingle(url, mode, function (html) {
-                if (html.length < 40 || isChallenge(html)) {
-                    lastErr = html.length < 40 ? 'Короткий ответ (' + html.length + ')' : 'Cloudflare / CAPTCHA';
-                    log('bad:', mode, lastErr);
-                    return step(i + 1);
-                }
-                sSet(STORAGE_LAST_MODE, mode);
-                if (!opts.noCache) cache[url] = { ts: Date.now(), data: html };
-                ok(html, mode);
-            }, function (e) {
-                lastErr = e || 'Ошибка запроса';
-                log('fail:', mode, lastErr);
-                step(i + 1);
-            });
-        })(0);
+        var modes = getModes(src);
+        var lastMode = sGet(STORAGE_LAST_MODE, '');
+        if (lastMode && modes.indexOf(lastMode) > 0) {
+            modes = [lastMode].concat(modes.filter(function (m) { return m !== lastMode; }));
+        }
+
+        var mi = 0;
+        var lastErr = 'Нет рабочих зеркал';
+
+        function tryMirror() {
+            if (mi >= mirrors.length) return onErr && onErr(lastErr);
+            var base = mirrors[mi++];
+            var url = pathBuilder(base);
+
+            if (!opts.noCache && cache[url] && Date.now() - cache[url].ts <= CACHE_TTL) {
+                return onOk(cache[url].data, 'cache', base);
+            }
+
+            var moi = 0;
+            function tryMode() {
+                if (moi >= modes.length) return tryMirror();
+                var mode = modes[moi++];
+                reqSingle(url, mode, function (html) {
+                    if (html.length < 40 || isChallenge(html)) {
+                        lastErr = html.length < 40 ? 'Короткий ответ (' + html.length + ')' : 'Cloudflare/CAPTCHA';
+                        log('mirror bad:', base, mode, lastErr);
+                        return tryMode();
+                    }
+                    setActiveMirror(src, base);
+                    sSet(STORAGE_LAST_MODE, mode);
+                    if (!opts.noCache) cache[url] = { ts: Date.now(), data: html };
+                    log('mirror ok:', base, mode, html.length);
+                    onOk(html, mode, base);
+                }, function (err) {
+                    lastErr = err || 'Ошибка запроса';
+                    log('mirror fail:', base, mode, lastErr);
+                    tryMode();
+                });
+            }
+            tryMode();
+        }
+        tryMirror();
     }
 
-    /* ----------------------------- PARSER ----------------------------- */
+    /* ---------------------------- PARSERS ---------------------------- */
 
     function extractImg(block) {
         var tags = String(block || '').match(/<img\b[^>]*>/gi) || [];
@@ -209,8 +347,9 @@
         if (src.id === 'pornhub') return /view_video\.php\?[^"']*viewkey=/i.test(h);
         if (src.id === 'eporner') return /\/video-[a-z0-9]+/i.test(h);
         if (src.id === 'hqporner') {
-            if (/^\/(?:hdporn\/?$|hdporn\/\d+\/?$|top\/?$|best\/?$|category\/?$|categories\/?$|pornstars\/?$|channels\/?$|search\/?$)/i.test(clean)) return false;
-            return /\/(?:video|hdporn)\/[^/?#]+/i.test(clean);
+            if (/^\/(?:hdporn\/?$|hdporn\/\d+\/?$|top\/?$|best\/?$|category\/?$|categories\/?$|pornstars\/?$|channels\/?$|search\/?$|page\/\d+\/?$)/i.test(clean)) return false;
+            return /\/(?:video|hdporn)\/[^/]+\.html/i.test(clean) ||
+                   /\/(?:video|hdporn)\/[a-z0-9][a-z0-9-]{2,}/i.test(clean);
         }
 
         if (/^\/(?:new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|tags|category|categories|page|pornstars|channels|login|register|premium|random)\/?$/i.test(clean)) return false;
@@ -218,10 +357,13 @@
         return slug && !/^(new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|category|page)$/i.test(slug);
     }
 
-    function parseCards(html, src) {
+    function parseCards(html, src, base) {
+        base = base || getActiveMirror(src);
         var items = [], seen = {};
         var blocks = src.id === 'pornhub'
-            ? (String(html || '').match(/<li\b[^>]*>[\s\S]{0,14000}?<\/li>/gi) || []).filter(function (b) { return /view_video\.php\?[^"']*viewkey=/i.test(b); })
+            ? (String(html || '').match(/<li\b[^>]*>[\s\S]{0,14000}?<\/li>/gi) || []).filter(function (b) {
+                return /view_video\.php\?[^"']*viewkey=/i.test(b);
+            })
             : [];
 
         if (!blocks.length) {
@@ -242,7 +384,7 @@
             }
             if (!poster) continue;
 
-            var url = abs(href, src.base);
+            var url = abs(href, base);
             if (seen[url]) continue;
             seen[url] = true;
 
@@ -252,7 +394,7 @@
 
             if (/\b(logo|logotip|icon|banner|sprite|pixel|blank|spinner)\b/.test((title + ' ' + poster).toLowerCase())) continue;
 
-            var pUrl = abs(poster, src.base);
+            var pUrl = abs(poster, base);
             items.push({
                 id: url, page: url, url: url,
                 title: text(title || 'Видео'),
@@ -276,24 +418,24 @@
         return max;
     }
 
-    function pageUrl(src, group, page, search) {
+    function pageUrl(src, base, group, page, search) {
         page = Math.max(1, parseInt(page, 10) || 1);
         if (search) {
-            if (src.id === 'lenporno' || src.id === 'tizam') return src.base + '/search/?text=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
-            if (src.id === 'eporner') return src.base + '/search/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
-            if (src.id === 'hqporner') return src.base + '/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
-            return src.base + '/video/search?search=' + encodeURIComponent(search) + '&page=' + page;
+            if (src.id === 'lenporno' || src.id === 'tizam') return base + '/search/?text=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            if (src.id === 'eporner') return base + '/search/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            if (src.id === 'hqporner') return base + '/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            return base + '/video/search?search=' + encodeURIComponent(search) + '&page=' + page;
         }
         if (src.id === 'hqporner') {
             var bp = group.path || '/';
             if (bp !== '/' && bp.charAt(bp.length - 1) !== '/') bp += '/';
-            return src.base + (page <= 1 ? bp : (bp === '/' ? '/page/' + page + '/' : bp + page + '/'));
+            return base + (page <= 1 ? bp : (bp === '/' ? '/page/' + page + '/' : bp + page + '/'));
         }
-        if (src.id === 'lenporno' || src.id === 'eporner' || src.id === 'tizam') return src.base + group.path + (page > 1 ? page + '/' : '');
-        return src.base + group.path + (group.path.indexOf('?') >= 0 ? '&' : '?') + 'page=' + page;
+        if (src.id === 'lenporno' || src.id === 'eporner' || src.id === 'tizam') return base + group.path + (page > 1 ? page + '/' : '');
+        return base + group.path + (group.path.indexOf('?') >= 0 ? '&' : '?') + 'page=' + page;
     }
 
-    /* ----------------------------- STREAMS ----------------------------- */
+    /* ---------------------------- STREAMS ---------------------------- */
 
     function findStreams(html, pageUrlVal) {
         var streams = [], quality = {}, seen = {}, s = String(html || '').replace(/\\\//g, '/'), m;
@@ -304,19 +446,14 @@
             if (!seen[u]) { seen[u] = true; streams.push(u); }
             if (label) quality[label] = u;
         }
-
         var re1 = /(?:file|src|videoUrl|video_url|url|hls|mp4)\s*[:=]\s*["']([^"']+)["']/gi;
         while ((m = re1.exec(s))) add(m[1]);
-
         var re2 = /label\s*:\s*["'](\d{3,4}p)["'][^}]{0,600}?(?:file|src|videoUrl|url)\s*:\s*["']([^"']+)["']/gi;
         while ((m = re2.exec(s))) add(m[2], m[1]);
-
         var re3 = /(?:file|src|videoUrl|url)\s*[:=]\s*["']([^"']+)["'][^}]{0,800}?(?:label|quality)\s*[:=]\s*["']?(\d{3,4})(?:p)?["']?/gi;
         while ((m = re3.exec(s))) add(m[1], m[2] + 'p');
-
         var re4 = /https?:\\?\/?\\?\/?[^\s"'<>\\]+?\.(?:m3u8|mp4|m4v|mpd)(?:\?[^\s"'<>\\]*)?/gi;
         while ((m = re4.exec(s))) add(m[0]);
-
         var iframeMatch = s.match(/<iframe\b[^>]*src=["']([^"']+)["']/i);
         return { streams: streams, quality: quality, iframe: iframeMatch ? abs(iframeMatch[1], pageUrlVal) : null };
     }
@@ -337,36 +474,55 @@
         return null;
     }
 
-    /* ------------------------------- API ------------------------------- */
+    /* ---------------------------- API ---------------------------- */
 
     var Api = {
         category: function (params, onOk, onErr) {
             var src = getSource(params.source);
-            var group = params.search ? { id: 'search', title: 'Поиск: ' + params.search, path: '' } : getGroup(src, params.group || params.url || 'new');
-            reqText(pageUrl(src, group, params.page || 1, params.search || ''), function (html) {
-                var results = parseCards(html, src);
-                if (!results.length) return onErr && onErr('HTML получен (' + html.length + ' симв.), но карточки не найдены.');
-                results.forEach(function (item) { item.group = group.id; item.search = params.search || ''; });
-                onOk({
-                    results: results, total_pages: parseTotalPages(html, group),
-                    title: group.title, line_type: 'movie', category: group.id, source: src.id,
-                    cardClass: function (elem) { return new VideoCard(elem); }
-                });
-            }, onErr);
+            var group = params.search
+                ? { id: 'search', title: 'Поиск: ' + params.search, path: '' }
+                : getGroup(src, params.group || params.url || 'new');
+
+            refreshMirrorsIfStale(false, function () {
+                requestWithMirrors(src, function (base) {
+                    return pageUrl(src, base, group, params.page || 1, params.search || '');
+                }, function (html, mode, base) {
+                    var results = parseCards(html, src, base);
+                    if (!results.length) {
+                        return onErr && onErr('HTML (' + html.length + ' симв.) получен, карточки не найдены [' + base + ']');
+                    }
+                    results.forEach(function (item) { item.group = group.id; item.search = params.search || ''; });
+                    onOk({
+                        results: results,
+                        total_pages: parseTotalPages(html, group),
+                        title: group.title, line_type: 'movie',
+                        category: group.id, source: src.id,
+                        cardClass: function (elem) { return new VideoCard(elem); }
+                    });
+                }, onErr);
+            });
         },
+
         video: function (item, cb) {
             if (!item || !item.page) return cb(null);
-            reqText(item.page, function (html) {
+            var src = getSource(item.source);
+            requestWithMirrors(src, function () { return item.page; }, function (html) {
                 var found = findStreams(html, item.page), stream = pickStream(found);
                 if (stream && stream.url) return cb(stream);
                 if (found.iframe) {
-                    reqText(found.iframe, function (h2) { cb(pickStream(findStreams(h2, found.iframe))); }, function () { cb(null); }, { noCache: true });
+                    reqSingle(found.iframe, 'direct', function (h2) {
+                        cb(pickStream(findStreams(h2, found.iframe)));
+                    }, function () {
+                        reqSingle(found.iframe, 'cors', function (h2) {
+                            cb(pickStream(findStreams(h2, found.iframe)));
+                        }, function () { cb(null); });
+                    });
                 } else cb(null);
             }, function () { cb(null); }, { noCache: true });
         }
     };
 
-    /* ------------------------------- CARD ------------------------------- */
+    /* ---------------------------- CARD ---------------------------- */
 
     function VideoCard(data) {
         this.data = data;
@@ -374,12 +530,10 @@
             this.$item = $(Lampa.Template.js('dosug_card'));
             this.item = this.$item[0];
             this.img = this.$item.find('.card__img')[0];
-
             this.$item.find('.card__title').text(data.title || 'Видео');
             this.$item.find('.dosug-badge--source').text(String(data.source || 'video').toUpperCase());
             if (data.hd) this.$item.find('.dosug-badge--hd').show();
             if (data.duration) this.$item.find('.dosug-card__duration').text(data.duration).show();
-
             var self = this;
             this.$item.on('hover:focus', function () { if (self.onFocus) self.onFocus(self.item, data); });
             this.$item.on('hover:enter', function () { if (self.onEnter) self.onEnter(self.item, data); });
@@ -414,7 +568,10 @@
 
     function component_category(object) {
         if (typeof Lampa.InteractionCategory !== 'function') {
-            return { create: function () { return $('<div class="empty">API Category недоступен</div>'); }, render: function () { return $('<div></div>'); }, destroy: function () {} };
+            return {
+                create: function () { return $('<div class="empty">API Category недоступен</div>'); },
+                render: function () { return $('<div></div>'); }, destroy: function () {}
+            };
         }
         var comp = new Lampa.InteractionCategory(object);
         comp.create = function () {
@@ -439,7 +596,7 @@
         return comp;
     }
 
-    /* ------------------------------- MENUS ------------------------------- */
+    /* ---------------------------- MENUS ---------------------------- */
 
     function restore() { try { Lampa.Controller.toggle('content'); } catch (e) {} }
     function select(title, items, onSelect) { Lampa.Select.show({ title: title, items: items, onSelect: onSelect, onBack: restore }); }
@@ -457,34 +614,67 @@
         var src = getSource(), mode = sGet(STORAGE_MODE, 'auto');
         var mNames = { auto: 'Авто', direct: 'Напрямую', cors: 'cors.dev', allorigins: 'AllOrigins', corsproxy: 'corsproxy.io' };
         select('Lampa Adult · ' + VERSION, [
-            { title: 'Открыть каталог (' + src.name + ' · ' + src.groups[0].title + ')', a: 'cat' },
+            { title: '▶ Открыть каталог (' + src.name + ' · ' + src.groups[0].title + ')', a: 'cat' },
             { title: 'Источник: ' + src.name + (src.exp ? ' (эксп.)' : ''), a: 'src' },
             { title: 'Группы / разделы', a: 'grp' },
             { title: 'Поиск на ' + src.name, a: 'search' },
             { title: 'Режим соединения: ' + (mNames[mode] || 'Авто'), a: 'mode' },
+            { title: '↻ Обновить список зеркал', a: 'refresh' },
             { title: 'Диагностика и проверка', a: 'diag' }
         ], function (item) {
             Lampa.Select.close();
             setTimeout(function () {
                 if (item.a === 'cat') openCategory(src.id, src.groups[0].id, '', 1);
-                else if (item.a === 'src') select('Выбор источника', SOURCES.map(function (s) {
-                    return { title: s.name + (s.exp ? ' · эксп.' : ''), subtitle: s.id === 'lenporno' ? 'Основной' : 'Зависит от сети/зеркала', selected: s.id === src.id, id: s.id };
-                }), function (it) { sSet(STORAGE_SOURCE, it.id); Lampa.Select.close(); setTimeout(showGroupSelect, 100); });
+                else if (item.a === 'src') showSourceSelect();
                 else if (item.a === 'grp') showGroupSelect();
                 else if (item.a === 'search') startSearch();
-                else if (item.a === 'mode') select('Режим соединения', [
-                    { title: 'Авто (рекомендуется)', m: 'auto' }, { title: 'Только напрямую', m: 'direct' },
-                    { title: 'Только cors.dev', m: 'cors' }, { title: 'Только AllOrigins', m: 'allorigins' }, { title: 'Только corsproxy.io', m: 'corsproxy' }
-                ], function (it) { sSet(STORAGE_MODE, it.m); Lampa.Select.close(); Lampa.Noty.show('Режим сохранён'); setTimeout(showRootMenu, 100); });
+                else if (item.a === 'mode') showModeSelect();
+                else if (item.a === 'refresh') {
+                    Lampa.Noty.show('Обновляю зеркала...');
+                    refreshMirrorsIfStale(true, function () {
+                        Lampa.Noty.show('Список зеркал обновлён');
+                    });
+                }
                 else if (item.a === 'diag') runDiagnostics();
             }, 100);
+        });
+    }
+
+    function showSourceSelect() {
+        var cur = getSource();
+        select('Выбор источника', SOURCES.map(function (s) {
+            return {
+                title: s.name + (s.exp ? ' · эксп.' : ''),
+                subtitle: s.id === 'lenporno' ? 'Основной' : 'Активное зеркало: ' + getActiveMirror(s),
+                selected: s.id === cur.id, id: s.id
+            };
+        }), function (it) {
+            sSet(STORAGE_SOURCE, it.id);
+            Lampa.Select.close();
+            setTimeout(showGroupSelect, 100);
         });
     }
 
     function showGroupSelect() {
         var src = getSource();
         select(src.name + ' · разделы', src.groups.map(function (g) { return { title: g.title, id: g.id }; }), function (it) {
-            Lampa.Select.close(); setTimeout(function () { openCategory(src.id, it.id, '', 1); }, 100);
+            Lampa.Select.close();
+            setTimeout(function () { openCategory(src.id, it.id, '', 1); }, 100);
+        });
+    }
+
+    function showModeSelect() {
+        select('Режим соединения', [
+            { title: 'Авто (рекомендуется)', m: 'auto' },
+            { title: 'Только напрямую', m: 'direct' },
+            { title: 'Только cors.dev', m: 'cors' },
+            { title: 'Только AllOrigins', m: 'allorigins' },
+            { title: 'Только corsproxy.io', m: 'corsproxy' }
+        ], function (it) {
+            sSet(STORAGE_MODE, it.m);
+            Lampa.Select.close();
+            Lampa.Noty.show('Режим сохранён');
+            setTimeout(showRootMenu, 100);
         });
     }
 
@@ -495,19 +685,17 @@
         else cb(window.prompt('Поиск на ' + src.name, ''));
     }
 
-    /* ----------------------------- DIAGNOSTICS ----------------------------- */
+    /* ---------------------------- DIAGNOSTICS ---------------------------- */
 
     function runDiagnostics() {
-        var lp = getSource('lenporno'), tz = getSource('tizam'), hq = getSource('hqporner'), ep = getSource('eporner'), ph = getSource('pornhub');
-        var tests = [
-            { label: 'Lenporno · direct', url: lp.base + '/new-update/', mode: 'direct', src: lp },
-            { label: 'Lenporno · cors.dev', url: lp.base + '/new-update/', mode: 'cors', src: lp },
-            { label: 'Lenporno · AllOrigins', url: lp.base + '/new-update/', mode: 'allorigins', src: lp },
-            { label: 'Tizam · direct', url: tz.base + '/new/', mode: 'direct', src: tz },
-            { label: 'HQPorner · direct', url: hq.base + '/hdporn/', mode: 'direct', src: hq },
-            { label: 'Eporner · direct', url: ep.base + '/new/', mode: 'direct', src: ep },
-            { label: 'Pornhub · direct', url: ph.base + '/video?o=mr', mode: 'direct', src: ph }
-        ];
+        var tests = SOURCES.map(function (s) {
+            return {
+                label: s.name + ' · active ' + getActiveMirror(s),
+                url: pageUrl(s, getActiveMirror(s), s.groups[0], 1, ''),
+                mode: s.preferProxy ? 'cors' : 'direct',
+                src: s
+            };
+        });
 
         var results = [], done = 0, firstCard = null;
         Lampa.Loading.start();
@@ -515,9 +703,9 @@
         tests.forEach(function (t, i) {
             reqSingle(t.url, t.mode, function (body) {
                 var html = String(body || '');
-                if (isChallenge(html)) results[i] = t.label + ' — Cloudflare / проверка (' + html.length + ' симв.)';
+                if (isChallenge(html)) results[i] = t.label + ' — Cloudflare (' + html.length + ' симв.)';
                 else {
-                    var cards = parseCards(html, t.src);
+                    var cards = parseCards(html, t.src, getActiveMirror(t.src));
                     results[i] = t.label + ' — HTML: ' + html.length + ' · карточек: ' + cards.length;
                     if (!firstCard && t.src.id === 'lenporno' && cards.length) firstCard = cards[0];
                 }
@@ -533,16 +721,21 @@
             Lampa.Loading.stop();
             var items = results.map(function (r) { return { title: r }; });
             items.push({ title: 'Последний успешный режим: ' + sGet(STORAGE_LAST_MODE, 'пока нет') });
-            if (firstCard) items.push({ title: 'Открыть первую карточку (тест)', a: 'play', card: firstCard });
-            items.push({ title: 'Повторить диагностику', a: 'retry' });
+            items.push({ title: 'Источник списка зеркал: ' + (MIRROR_LIST_URL || 'встроенный (offline)') });
+            if (firstCard) items.push({ title: '▶ Открыть первую карточку (тест)', a: 'play', card: firstCard });
+            items.push({ title: '↻ Повторить диагностику', a: 'retry' });
+            items.push({ title: '↻ Обновить зеркала с сервера', a: 'refresh' });
             select('Диагностика · Lampa Adult ' + VERSION, items, function (it) {
                 if (it.a === 'play' && it.card) playVideo(it.card);
                 else if (it.a === 'retry') runDiagnostics();
+                else if (it.a === 'refresh') {
+                    refreshMirrorsIfStale(true, function () { runDiagnostics(); });
+                }
             });
         }
     }
 
-    /* ------------------------------- STYLES ------------------------------ */
+    /* ---------------------------- STYLES ---------------------------- */
 
     function injectStyles() {
         if (window.dosug_styles_ready) return;
@@ -562,13 +755,26 @@
         $('head').append('<style id="dosug-grid-fix">' + css + '</style>');
     }
 
-    /* ------------------------------ REGISTER ------------------------------ */
+    /* ---------------------------- REGISTER ---------------------------- */
 
     function startPlugin() {
-        if (Lampa.Manifest) Lampa.Manifest.plugins = { type: 'video', version: VERSION, name: 'Lampa Adult', description: 'Lenporno + Tizam / HQPorner / Eporner / Pornhub', component: 'dosug' };
+        if (Lampa.Manifest) Lampa.Manifest.plugins = {
+            type: 'video', version: VERSION, name: 'Lampa Adult',
+            description: 'Lenporno + Tizam / HQPorner / Eporner / Pornhub (авто-зеркала)',
+            component: 'dosug'
+        };
         injectStyles();
         if (!$('meta[name="referrer"]').length) $('head').append('<meta name="referrer" content="no-referrer">');
-        if (Lampa.Component && Lampa.Component.add && (!Lampa.Component.get || !Lampa.Component.get('dosug_category'))) Lampa.Component.add('dosug_category', component_category);
+        if (Lampa.Component && Lampa.Component.add && (!Lampa.Component.get || !Lampa.Component.get('dosug_category'))) {
+            Lampa.Component.add('dosug_category', component_category);
+        }
+
+        // Загружаем сохранённый пул зеркал (без сети) — мержим со встроенными
+        var stored = loadMirrorsFromStorage();
+        if (stored) mergeMirrors(stored);
+
+        // Фоновое обновление (не блокирующее)
+        refreshMirrorsIfStale(false, function () {});
 
         Lampa.Template.add('dosug_card',
             '<div class="card selector layer--visible layer--render dosug-card">' +
@@ -580,7 +786,9 @@
         function addMenu() {
             var list = $('.menu .menu__list').eq(0);
             if (!list.length || list.find('.dosug-menu-item').length) return;
-            var btn = $('<li class="menu__item selector dosug-menu-item"><div class="menu__ico"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></div><div class="menu__text">Lampa Adult</div></li>');
+            var btn = $('<li class="menu__item selector dosug-menu-item">' +
+                '<div class="menu__ico"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></div>' +
+                '<div class="menu__text">Lampa Adult</div></li>');
             btn.on('hover:enter', showRootMenu).on('hover:long', runDiagnostics);
             list.append(btn);
         }
