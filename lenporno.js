@@ -1,26 +1,33 @@
 /**
- * Lampa Adult v0.6.21
+ * Lampa Adult v0.6.23
  *
- * На базе Lampa Adult 0.6.2 (источники Lenporno и Tizam).
- * Добавлено автоматическое извлечение разделов/групп со страниц сайтов
- * и выбор группы перед открытием каталога.
+ * Изменения в 0.6.23:
+ *   - Версия повышена на +0.0.1 относительно 0.6.22.
+ *   - Добавлен манифест источников (sources.json) с кэшем в Lampa.Storage (TTL 7 дней)
+ *     и кнопкой «Обновить каталог источников» в меню.
+ *   - Сохранена быстрая загрузка, приоритет рабочего зеркала/режима и авто-группы сайтов.
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.21';
-    var READY_KEY = 'plugin_lampa_adult_v0621_ready';
+    var VERSION = '0.6.23';
+    var READY_KEY = 'plugin_lampa_adult_v0623_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
     var DEBUG = true;
-    var CACHE_TTL = 3 * 60 * 1000;
-    var GROUPS_TTL = 15 * 60 * 1000;
-    var REQUEST_TIMEOUT = 20000;
+    var CACHE_TTL = 5 * 60 * 1000;
+    var GROUPS_TTL = 30 * 60 * 1000;
+    var REQUEST_TIMEOUT = 8000;
     var MAX_ITEMS = 72;
-    var MAX_GROUPS = 35;
-    var MAX_AUTO_SKIP_PAGES = 3;
-    var MAX_DIAG_ATTEMPTS = 20;
+    var MAX_GROUPS = 40;
+    var MAX_FAST_ATTEMPTS = 6;
+    var MAX_DIAG_ATTEMPTS = 16;
+    var MAX_AUTO_SKIP_PAGES = 2;
+
+    var MANIFEST_URL = 'https://YOUR-STATIC-HOST.example.com/sources.json';
+    var MANIFEST_CACHE_KEY = 'lampa_adult_manifest_v1';
+    var MANIFEST_TTL = 7 * 24 * 60 * 60 * 1000; // 7 дней
 
     var STORAGE_SOURCE = 'lampa_adult_v060_source';
     var STORAGE_MODE = 'lampa_adult_v060_network_mode';
@@ -82,6 +89,84 @@
 
     function storageSet(key, value) {
         try { Lampa.Storage.set(key, value); } catch (e) {}
+    }
+
+    function sanitizeManifestList(rawList) {
+        if (!Array.isArray(rawList)) return null;
+        var clean = [];
+        for (var i = 0; i < rawList.length; i++) {
+            var entry = rawList[i];
+            if (!entry || !entry.id || !entry.name) continue;
+            var mirrors = Array.isArray(entry.mirrors)
+                ? entry.mirrors.filter(function (u) { return typeof u === 'string' && /^https?:\/\//i.test(u.trim()); })
+                : [];
+            if (!mirrors.length) continue;
+            clean.push({
+                id: String(entry.id).trim(),
+                name: String(entry.name).trim(),
+                experimental: !!entry.experimental,
+                preferProxy: !!entry.preferProxy,
+                mirrors: mirrors
+            });
+        }
+        return clean.length ? clean : null;
+    }
+
+    function loadManifest(onReady) {
+        var cached = storageGet(MANIFEST_CACHE_KEY, null);
+        var now = Date.now();
+
+        if (cached && cached.list && (now - Number(cached.time || 0)) < MANIFEST_TTL) {
+            var validCached = sanitizeManifestList(cached.list);
+            if (validCached) {
+                SOURCES = validCached;
+                log('manifest: из кэша, источников', SOURCES.length);
+                onReady();
+                return;
+            }
+        }
+
+        if (!MANIFEST_URL || /YOUR-STATIC-HOST\.example\.com/i.test(MANIFEST_URL)) {
+            log('manifest: URL не настроен, используем встроенный список');
+            onReady();
+            return;
+        }
+
+        var xhr = new XMLHttpRequest();
+        var doneCalled = false;
+        function finish() {
+            if (doneCalled) return;
+            doneCalled = true;
+            onReady();
+        }
+
+        xhr.open('GET', MANIFEST_URL, true);
+        xhr.timeout = 5000;
+        xhr.onload = function () {
+            if (xhr.status >= 200 && xhr.status < 300) {
+                try {
+                    var parsed = JSON.parse(xhr.responseText);
+                    var valid = sanitizeManifestList(parsed);
+                    if (valid) {
+                        SOURCES = valid;
+                        storageSet(MANIFEST_CACHE_KEY, { time: now, list: valid });
+                        log('manifest: загружен, источников', SOURCES.length);
+                    }
+                } catch (e) {
+                    log('manifest: ошибка парсинга JSON', e);
+                }
+            }
+            finish();
+        };
+        xhr.onerror = xhr.ontimeout = function () {
+            log('manifest: недоступен, используем встроенный список');
+            finish();
+        };
+        try {
+            xhr.send();
+        } catch (e) {
+            finish();
+        }
     }
 
     function getSource(id) {
@@ -215,14 +300,6 @@
         cache[key] = { time: Date.now(), data: data };
     }
 
-    function formatSeconds(seconds) {
-        seconds = Math.max(0, parseInt(seconds || 0, 10));
-        if (!seconds) return '';
-        var minutes = Math.floor(seconds / 60);
-        var rest = seconds % 60;
-        return minutes + ':' + (rest < 10 ? '0' : '') + rest;
-    }
-
     /* ------------------------------ NETWORK ------------------------------ */
 
     function formatNetworkError(req, xhr, exception) {
@@ -248,25 +325,44 @@
         }
 
         var finished = false;
+        var limit = timeout || REQUEST_TIMEOUT;
+        var timer = setTimeout(function () {
+            if (finished) return;
+            finished = true;
+            try { if (req.abort) req.abort(); } catch (e) {}
+            onError('тайм-аут ' + Math.round(limit / 1000) + ' сек');
+        }, limit + 500);
+
+        function done() {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        }
+
         function success(data) {
             if (finished) return;
             finished = true;
+            done();
             onSuccess(String(data === undefined || data === null ? '' : data));
         }
+
         function failure(xhr, exception) {
             if (finished) return;
             finished = true;
+            done();
             onError(formatNetworkError(req, xhr, exception));
         }
 
         try {
             method.call(req, buildRequestUrl(url, mode), success, failure, false, {
                 dataType: 'text',
-                timeout: timeout || REQUEST_TIMEOUT
+                timeout: limit
             });
         } catch (error) {
             if (!finished) {
                 finished = true;
+                done();
                 onError(error && error.message ? error.message : String(error));
             }
         }
@@ -274,11 +370,7 @@
 
     function requestPageText(url, source, onSuccess, onError, options) {
         options = options || {};
-        var modes = getModes(source);
-        var preferredMode = options.preferredMode;
-        if (preferredMode && modes.indexOf(preferredMode) > 0) {
-            modes = [preferredMode].concat(modes.filter(function (m) { return m !== preferredMode; }));
-        }
+        var modes = getModes(source).slice(0, 3);
         var attempts = [];
         var index = 0;
 
@@ -322,10 +414,10 @@
         try {
             var p = new URL(url).pathname.toLowerCase();
             if (!p || p === '/') return true;
-            if (/\/(?:login|register|signup|logout|search|tag|tags|page|pornstars|models|channels|dmca|privacy|terms|about|contact|abuse|2257|random|top|bookmark|history)(?:\/|$|\.)/i.test(p)) {
+            if (/\/(?:login|register|signup|logout|search|tag|tags|page|pornstars|models|channels|dmca|privacy|terms|about|contact|abuse|2257|random|top|bookmark|history|feed|rss)(?:\/|$|\.)/i.test(p)) {
                 return true;
             }
-            if (/\.(?:jpg|jpeg|png|gif|webp|mp4|m3u8|webm|css|js|xml|json|rss)(?:$|\?)/i.test(p)) {
+            if (/\.(?:jpg|jpeg|png|gif|webp|mp4|m3u8|webm|css|js|xml|json|rss|html?|php)(?:$|\?)/i.test(p)) {
                 return true;
             }
             return false;
@@ -336,8 +428,8 @@
 
     function cleanGroupTitle(raw) {
         var t = htmlText(raw).replace(/\s*\(\d+\)\s*$/, '').replace(/\s*\[\d+\]\s*$/, '').trim();
-        if (!t || t.length < 2 || t.length > 45) return '';
-        if (/^(главная|home|вход|регистрация|поиск|теги|категории|меню|навигация|далее|назад|next|prev|all|все)$/i.test(t)) {
+        if (!t || t.length < 2 || t.length > 50) return '';
+        if (/^(главная|home|вход|регистрация|поиск|теги|категории|меню|навигация|далее|назад|next|prev|all|все|ещё|еще|more)$/i.test(t)) {
             return '';
         }
         return t;
@@ -382,33 +474,41 @@
             try {
                 var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
                 var containers = doc.querySelectorAll('nav, header, .menu, .nav, .categories, .category-list, .cat-list, .genres, .tags-list, .sidebar, aside, ul');
-                var hasContainers = false;
 
                 for (var c = 0; c < containers.length && result.length < MAX_GROUPS; c++) {
                     var box = containers[c];
                     var clsId = String((box.className || '') + ' ' + (box.id || ''));
                     if (/footer|pagination|pager|comments|social|share|banner|ads/i.test(clsId)) continue;
                     var links = box.querySelectorAll('a[href]');
-                    if (!links.length || links.length > 120) continue;
-                    hasContainers = true;
+                    if (!links.length || links.length > 160) continue;
                     for (var i = 0; i < links.length && result.length < MAX_GROUPS; i++) {
                         addGroup(links[i].getAttribute('href'), links[i].textContent || links[i].getAttribute('title') || '');
                     }
                 }
 
-                if (!hasContainers || result.length < 4) {
+                if (result.length < 6) {
                     var allLinks = doc.querySelectorAll('a[href]');
                     for (var j = 0; j < allLinks.length && result.length < MAX_GROUPS; j++) {
                         var a = allLinks[j];
                         if (excludedContext(a)) continue;
                         var href = a.getAttribute('href') || '';
-                        if (/\/(?:category|categories|cat|genre|genres|section|sections|porn)\b/i.test(href)) {
+                        if (/\/(?:category|categories|cat|genre|genres|section|sections|porn|group|groups|rubric)\b/i.test(href)) {
                             addGroup(href, a.textContent || a.getAttribute('title') || '');
                         }
                     }
                 }
             } catch (e) {
                 log('extractSiteGroups dom error:', e);
+            }
+        }
+
+        if (!result.length && html) {
+            var re = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+            var m;
+            while ((m = re.exec(String(html))) && result.length < MAX_GROUPS) {
+                if (/\/(?:category|categories|cat|genre|genres|section|sections|porn|group|groups|rubric)\b/i.test(m[1])) {
+                    addGroup(m[1], m[2]);
+                }
             }
         }
 
@@ -426,10 +526,11 @@
     }
 
     function saveGroups(sourceId, base, groups) {
+        if (!groups || !groups.length) return;
         groupsCache[sourceId] = {
             time: Date.now(),
             base: base,
-            groups: groups || []
+            groups: groups
         };
     }
 
@@ -441,7 +542,7 @@
         }
 
         var mirrors = getMirrorsInOrder(source);
-        var modes = getModes(source);
+        var modes = getModes(source).slice(0, 3);
         var plan = [];
         mirrors.forEach(function (base) {
             modes.forEach(function (mode) {
@@ -449,9 +550,11 @@
             });
         });
 
+        var maxTries = forceRefresh ? Math.min(plan.length, 8) : Math.min(plan.length, 5);
         var idx = 0;
+
         function next() {
-            if (idx >= plan.length || idx >= MAX_DIAG_ATTEMPTS) {
+            if (idx >= maxTries) {
                 onComplete([], mirrors[0] || '');
                 return;
             }
@@ -520,10 +623,11 @@
 
         var attempts = [];
         var index = 0;
-        var attemptTotal = Math.min(plan.length, MAX_DIAG_ATTEMPTS);
+        var cap = options.maxAttempts || (options.isDiagnostics ? MAX_DIAG_ATTEMPTS : MAX_FAST_ATTEMPTS);
+        var attemptTotal = Math.min(plan.length, cap);
 
         function next() {
-            if (index >= plan.length || index >= MAX_DIAG_ATTEMPTS) {
+            if (index >= plan.length || index >= cap) {
                 onError(formatAttempts(source, attempts));
                 return;
             }
@@ -579,7 +683,7 @@
     }
 
     function formatAttempts(source, attempts) {
-        var lines = attempts.slice(-8);
+        var lines = attempts.slice(-6);
         return source.name + ': видео не найдены. ' + (lines.length ? lines.join(' | ') : 'нет ответа');
     }
 
@@ -657,13 +761,8 @@
     function isValidVideoUrl(href, source) {
         if (!href || href === '#' || /^(javascript:|mailto:|tel:)/i.test(href)) return false;
 
-        var resolved = resolveUrl(href, source.mirrors[0] + '/');
+        var resolved = resolveUrl(href, (source.mirrors && source.mirrors[0] || 'https://example.com') + '/');
         var path = resolved.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
-
-        if (source.id === 'pornhub') return /view_video\.php/i.test(resolved) && /[?&]viewkey=/i.test(resolved);
-        if (source.id === 'eporner') return /\/video-[a-z0-9]+(?:\/|$)/i.test(path);
-        if (source.id === 'hqporner') return /\/hdporn\/[^/?#]+\.html$/i.test(path) || /\/video\/[^/?#]+\.html$/i.test(path);
-        if (source.id === 'xvideos') return /(?:^|\/)video(?:\.|)(?:[a-z0-9]{5,})(?:\/|$)/i.test(path);
 
         var tizamCategoryVideo = source.id === 'tizam' && /^\/categories\/[^/]+\/[^/]+/i.test(path);
         if (!tizamCategoryVideo && /^\/(?:new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|tags|category|categories|page|pornstars|channels|login|register|premium|random|about|contact|privacy|terms)(?:\/|$)/i.test(path)) return false;
@@ -995,7 +1094,7 @@
         }
 
         var url = state.nextUrl;
-        var modes = getModes(source);
+        var modes = getModes(source).slice(0, 3);
         if (state.mode && modes.indexOf(state.mode) > 0) {
             modes = [state.mode].concat(modes.filter(function (mode) { return mode !== state.mode; }));
         }
@@ -1311,7 +1410,7 @@
 
             items.push({
                 title: 'Обновить список групп с сайта',
-                subtitle: 'Пересканировать разделы со страницы ' + source.name,
+                subtitle: 'Быстрый пересчёт разделов ' + source.name,
                 action: 'refresh'
             });
 
@@ -1340,7 +1439,7 @@
         }), function (item) {
             storageSet(STORAGE_SOURCE, item.source);
             Lampa.Select.close();
-            setTimeout(function () { showGroupsSelect(item.source, false); }, 100);
+            setTimeout(function () { openCatalog(item.source, null); }, 100);
         });
     }
 
@@ -1372,6 +1471,7 @@
             { title: 'Группы сайта · ' + source.name, action: 'groups' },
             { title: 'Источник: ' + source.name, action: 'source' },
             { title: 'Режим соединения: ' + mode, action: 'mode' },
+            { title: 'Обновить каталог источников', action: 'refresh_manifest' },
             { title: 'Проверить все источники', action: 'diagnostics' }
         ], function (item) {
             Lampa.Select.close();
@@ -1380,7 +1480,11 @@
                 else if (item.action === 'groups') showGroupsSelect(source.id, false);
                 else if (item.action === 'source') showSourceSelect();
                 else if (item.action === 'mode') showModeSelect();
-                else if (item.action === 'diagnostics') runDiagnostics();
+                else if (item.action === 'refresh_manifest') {
+                    storageSet(MANIFEST_CACHE_KEY, null);
+                    Lampa.Noty.show('Кэш манифеста сброшен — обновится при перезапуске');
+                    setTimeout(showRootMenu, 100);
+                } else if (item.action === 'diagnostics') runDiagnostics();
             }, 100);
         });
     }
@@ -1430,7 +1534,7 @@
         var active = node('div', 'font-size:21px;font-weight:700;margin-bottom:8px', 'Подготовка проверки…');
         var attempt = node('div', 'font-size:16px;opacity:.9;margin-bottom:8px', 'Ожидание первого запроса');
         var route = node('div', 'font-size:14px;opacity:.68;overflow-wrap:anywhere;line-height:1.35', '');
-        var hint = node('div', 'font-size:13px;opacity:.48;margin-top:18px', 'Проверяются главные страницы и наличие карточек. Медленные сайты могут занять до 20 секунд на попытку.');
+        var hint = node('div', 'font-size:13px;opacity:.48;margin-top:18px', 'Проверяются главные страницы и наличие карточек. Лимит на попытку: 8 сек.');
 
         root.appendChild(heading);
         root.appendChild(track);
@@ -1531,6 +1635,7 @@
                 nextSource();
             }, {
                 noCache: true,
+                isDiagnostics: true,
                 timeout: REQUEST_TIMEOUT,
                 onProgress: function (info) {
                     progress.update({
@@ -1569,7 +1674,7 @@
     /* -------------------------------- STYLES -------------------------------- */
 
     function injectStyles() {
-        if (document.getElementById('lampa-adult-v062-groups-css')) return;
+        if (document.getElementById('lampa-adult-v0623-css')) return;
         var css = ''
             + '.category-full.lampa-adult-grid{display:grid !important;grid-template-columns:repeat(5,minmax(0,1fr)) !important;gap:.8em !important;padding:1em !important;align-items:start !important;}'
             + '.lampa-adult-grid .adult-card{width:100% !important;max-width:100% !important;margin:0 !important;flex:none !important;}'
@@ -1581,7 +1686,7 @@
             + '@media(max-width:1199px){.category-full.lampa-adult-grid{grid-template-columns:repeat(3,minmax(0,1fr)) !important;}}'
             + '@media(max-width:767px){.category-full.lampa-adult-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important;}}';
         var style = document.createElement('style');
-        style.id = 'lampa-adult-v062-groups-css';
+        style.id = 'lampa-adult-v0623-css';
         style.textContent = css;
         document.head.appendChild(style);
     }
@@ -1628,9 +1733,15 @@
         log('loaded', VERSION, 'sources:', SOURCES.length);
     }
 
+    function bootstrap() {
+        loadManifest(function () {
+            if (window.appready) startPlugin();
+            else Lampa.Listener.follow('app', function (event) {
+                if (event.type === 'ready') startPlugin();
+            });
+        });
+    }
+
     if (!window.Lampa) return;
-    if (window.appready) startPlugin();
-    else Lampa.Listener.follow('app', function (event) {
-        if (event.type === 'ready') startPlugin();
-    });
+    bootstrap();
 })();
