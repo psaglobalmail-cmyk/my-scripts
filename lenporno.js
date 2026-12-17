@@ -1,5 +1,5 @@
 /**
- * Lampa Adult v0.6.0
+ * Lampa Adult v0.6.1
  *
  * Цель этой версии: сначала добиться стабильной загрузки главной страницы
  * и карточек. Категории, группы, поиск, пагинация и автообновление зеркал убраны.
@@ -14,8 +14,8 @@
 (function () {
     'use strict';
 
-    var VERSION = '0.6.0';
-    var READY_KEY = 'plugin_lampa_adult_v060_ready';
+    var VERSION = '0.6.1';
+    var READY_KEY = 'plugin_lampa_adult_v061_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
@@ -317,6 +317,7 @@
 
         var attempts = [];
         var index = 0;
+        var attemptTotal = Math.min(plan.length, MAX_DIAG_ATTEMPTS);
 
         function next() {
             if (index >= plan.length || index >= MAX_DIAG_ATTEMPTS) {
@@ -325,6 +326,15 @@
             }
 
             var current = plan[index++];
+            if (typeof options.onProgress === 'function') {
+                options.onProgress({
+                    source: source,
+                    base: current.base,
+                    mode: current.mode,
+                    attempt: index,
+                    attemptTotal: attemptTotal
+                });
+            }
             requestSingle(current.url, current.mode, function (body) {
                 var problem = classifyBody(body);
                 if (problem) {
@@ -892,26 +902,132 @@
 
     /* ----------------------------- DIAGNOSTICS ----------------------------- */
 
+    function createDiagnosticsProgress() {
+        var root = document.createElement('div');
+        root.id = 'lampa-adult-progress';
+        root.style.cssText = [
+            'position:fixed',
+            'z-index:2147483000',
+            'left:50%',
+            'top:50%',
+            'transform:translate(-50%,-50%)',
+            'width:760px',
+            'max-width:88vw',
+            'box-sizing:border-box',
+            'padding:24px 28px',
+            'border-radius:14px',
+            'background:rgba(22,24,29,.97)',
+            'border:1px solid rgba(255,255,255,.16)',
+            'box-shadow:0 12px 50px rgba(0,0,0,.65)',
+            'color:#fff',
+            'font-family:Arial,sans-serif',
+            'pointer-events:none'
+        ].join(';');
+
+        function node(tag, css, value) {
+            var element = document.createElement(tag);
+            if (css) element.style.cssText = css;
+            if (value !== undefined) element.textContent = value;
+            return element;
+        }
+
+        var heading = node('div', 'display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px');
+        var headingTitle = node('div', 'font-size:23px;font-weight:700;letter-spacing:.3px', 'ПРОВЕРКА ИСТОЧНИКОВ');
+        var counter = node('div', 'font-size:23px;font-weight:700;white-space:nowrap', '0 / ' + SOURCES.length);
+        heading.appendChild(headingTitle);
+        heading.appendChild(counter);
+
+        var track = node('div', 'height:13px;border-radius:20px;overflow:hidden;background:rgba(255,255,255,.15);margin-bottom:13px');
+        var fill = node('div', 'height:100%;width:0%;border-radius:20px;background:#48b879;transition:width .2s ease');
+        track.appendChild(fill);
+
+        var remaining = node('div', 'font-size:17px;opacity:.82;margin-bottom:19px', 'Выполнено: 0 · Осталось: ' + SOURCES.length);
+        var active = node('div', 'font-size:21px;font-weight:700;margin-bottom:8px', 'Подготовка проверки…');
+        var attempt = node('div', 'font-size:16px;opacity:.9;margin-bottom:8px', 'Ожидание первого запроса');
+        var route = node('div', 'font-size:14px;opacity:.68;overflow-wrap:anywhere;line-height:1.35', '');
+        var hint = node('div', 'font-size:13px;opacity:.48;margin-top:18px', 'Проверяются главные страницы и наличие карточек. Медленные сайты могут занять до 20 секунд на попытку.');
+
+        root.appendChild(heading);
+        root.appendChild(track);
+        root.appendChild(remaining);
+        root.appendChild(active);
+        root.appendChild(attempt);
+        root.appendChild(route);
+        root.appendChild(hint);
+        document.body.appendChild(root);
+
+        return {
+            update: function (data) {
+                var total = data.total || SOURCES.length;
+                var completed = Math.min(data.completed || 0, total);
+                var fraction = completed / total;
+                if (data.attempt && data.attemptTotal) {
+                    fraction = (completed + data.attempt / data.attemptTotal) / total;
+                }
+                fraction = Math.max(0, Math.min(1, fraction));
+                counter.textContent = completed + ' / ' + total;
+                fill.style.width = Math.round(fraction * 100) + '%';
+                remaining.textContent = 'Выполнено: ' + completed + ' · Осталось: ' + Math.max(0, total - completed);
+                if (data.source) active.textContent = 'Сейчас проверяется: ' + data.source;
+                if (data.attempt && data.attemptTotal) {
+                    attempt.textContent = 'Попытка ' + data.attempt + ' из ' + data.attemptTotal + ' · способ: ' + (data.mode || '—');
+                } else if (data.status) {
+                    attempt.textContent = data.status;
+                }
+                route.textContent = data.base ? 'Зеркало: ' + data.base : '';
+            },
+            finish: function () {
+                counter.textContent = SOURCES.length + ' / ' + SOURCES.length;
+                fill.style.width = '100%';
+                remaining.textContent = 'Выполнено: ' + SOURCES.length + ' · Осталось: 0';
+                active.textContent = 'Проверка завершена';
+                attempt.textContent = 'Подготовка итогов…';
+                route.textContent = '';
+            },
+            remove: function () {
+                if (root && root.parentNode) root.parentNode.removeChild(root);
+            }
+        };
+    }
+
     function runDiagnostics() {
         var results = [];
         var firstCard = null;
         var currentIndex = 0;
-
-        Lampa.Loading.start();
+        var completedSources = 0;
+        var totalSources = SOURCES.length;
+        var progress = createDiagnosticsProgress();
 
         function nextSource() {
-            if (currentIndex >= SOURCES.length) {
-                Lampa.Loading.stop();
-                showDiagnosticResults(results, firstCard);
+            if (currentIndex >= totalSources) {
+                progress.finish();
+                setTimeout(function () {
+                    progress.remove();
+                    showDiagnosticResults(results, firstCard);
+                }, 650);
                 return;
             }
 
             var source = SOURCES[currentIndex++];
+            progress.update({
+                completed: completedSources,
+                total: totalSources,
+                source: source.name,
+                status: 'Подготовка сетевых проверок…'
+            });
+
             requestHomepage(source, function (items, base, mode, attempts) {
                 if (!firstCard && items.length) firstCard = items[0];
                 results.push({
                     title: '✓ ' + source.name + ': ' + items.length + ' карточек · режим ' + mode,
                     detail: 'Зеркало: ' + base + ' · последний успешный режим: ' + storageGet(STORAGE_LAST_MODE + source.id, '—') + ' · ' + attempts.join(' | ')
+                });
+                completedSources++;
+                progress.update({
+                    completed: completedSources,
+                    total: totalSources,
+                    source: source.name,
+                    status: 'Источник проверен: найдено ' + items.length + ' карточек'
                 });
                 nextSource();
             }, function (error) {
@@ -919,8 +1035,29 @@
                     title: '✕ ' + source.name + ': карточки не найдены · последний режим: ' + storageGet(STORAGE_LAST_MODE + source.id, 'нет'),
                     detail: 'Зеркало: ' + getMirrorsInOrder(source)[0] + ' · ' + error
                 });
+                completedSources++;
+                progress.update({
+                    completed: completedSources,
+                    total: totalSources,
+                    source: source.name,
+                    status: 'Источник проверен: карточки не найдены'
+                });
                 nextSource();
-            }, { noCache: true, timeout: REQUEST_TIMEOUT });
+            }, {
+                noCache: true,
+                timeout: REQUEST_TIMEOUT,
+                onProgress: function (info) {
+                    progress.update({
+                        completed: completedSources,
+                        total: totalSources,
+                        source: info.source.name,
+                        base: info.base,
+                        mode: info.mode,
+                        attempt: info.attempt,
+                        attemptTotal: info.attemptTotal
+                    });
+                }
+            });
         }
 
         nextSource();
@@ -946,7 +1083,7 @@
     /* -------------------------------- STYLES -------------------------------- */
 
     function injectStyles() {
-        if (document.getElementById('lampa-adult-v060-css')) return;
+        if (document.getElementById('lampa-adult-v061-css')) return;
         var css = ''
             + '.category-full.lampa-adult-grid{display:grid !important;grid-template-columns:repeat(5,minmax(0,1fr)) !important;gap:.8em !important;padding:1em !important;align-items:start !important;}'
             + '.lampa-adult-grid .adult-card{width:100% !important;max-width:100% !important;margin:0 !important;flex:none !important;}'
@@ -958,7 +1095,7 @@
             + '@media(max-width:1199px){.category-full.lampa-adult-grid{grid-template-columns:repeat(3,minmax(0,1fr)) !important;}}'
             + '@media(max-width:767px){.category-full.lampa-adult-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important;}}';
         var style = document.createElement('style');
-        style.id = 'lampa-adult-v060-css';
+        style.id = 'lampa-adult-v061-css';
         style.textContent = css;
         document.head.appendChild(style);
     }
