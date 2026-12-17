@@ -1,664 +1,442 @@
 /**
- * Lampa Adult v0.6.1
- *
- * Цель этой версии: сначала добиться стабильной загрузки главной страницы
- * и карточек. Категории, группы, поиск, пагинация и автообновление зеркал убраны.
- *
- * Источники:
- *   Lenporno — основной
- *   XVideos, Tizam, HQPorner, Eporner, Pornhub — дополнительные/экспериментальные
- *
- * Сетевые прокси применяются только к HTML страниц и метаданным.
- * Найденные прямые видеоссылки передаются Lampa.Player без CORS-прокси.
+ * Lampa Adult v0.5.2
+ * - normalizeUrl (дедуп)
+ * - classifyBody (диагностика: HTTP/CF/proxy)
+ * - Без авто-опроса зеркал (только вручную)
+ * - Lenporno/Tizam — основные, остальные — экспериментальные
  */
 (function () {
     'use strict';
+    if (window.plugin_dosug_ready) return;
+    window.plugin_dosug_ready = true;
 
-    var VERSION = '0.6.1';
-    var READY_KEY = 'plugin_lampa_adult_v061_ready';
-    if (window[READY_KEY]) return;
-    window[READY_KEY] = true;
-
+    var VERSION = '0.5.2';
     var DEBUG = true;
     var CACHE_TTL = 3 * 60 * 1000;
-    var REQUEST_TIMEOUT = 20000;
     var MAX_ITEMS = 72;
-    var MAX_DIAG_ATTEMPTS = 20;
+    var REQUEST_TIMEOUT = 15000;
 
-    var STORAGE_SOURCE = 'lampa_adult_v060_source';
-    var STORAGE_MODE = 'lampa_adult_v060_network_mode';
-    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v060_active_mirror_';
-    var STORAGE_LAST_MODE = 'lampa_adult_v060_last_mode_';
+    // URL JSON-списка зеркал (обновляется ТОЛЬКО вручную по кнопке). Пусто = встроенные.
+    var MIRROR_LIST_URL = '';
+
+    var STORAGE_SOURCE = 'dosug_v052_source';
+    var STORAGE_MODE = 'dosug_v052_network_mode';
+    var STORAGE_LAST_MODE = 'dosug_v052_last_success_mode';
+    var STORAGE_MIRRORS = 'dosug_v052_mirrors';
+    var STORAGE_ACTIVE_MIRROR = 'dosug_v052_active_mirror_';
 
     var PROXIES = {
-        cors: function (url) {
-            return 'https://proxy.cors.dev/' + url;
-        },
-        codetabs: function (url) {
-            return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(url);
-        },
-        allorigins: function (url) {
-            return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(url);
-        },
-        corsproxy: function (url) {
-            return 'https://corsproxy.io/?' + encodeURIComponent(url);
-        }
+        cors: function (u) { return 'https://proxy.cors.dev/' + u; },
+        allorigins: function (u) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u); },
+        corsproxy: function (u) { return 'https://corsproxy.io/?' + encodeURIComponent(u); },
+        codetabs: function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); }
     };
+
+    var cache = {};
+    var RequestClass = (window.Lampa && (Lampa.Reguest || Lampa.Network)) || null;
 
     var SOURCES = [
         {
-            id: 'lenporno',
-            name: 'Lenporno',
-            experimental: false,
-            preferProxy: false,
-            mirrors: ['https://my.lenporno.live', 'https://lenporno.live']
+            id: 'lenporno', name: 'Lenporno', exp: false, preferProxy: false,
+            mirrors: ['https://my.lenporno.live', 'https://lenporno.live'],
+            groups: [
+                { id: 'new', title: 'Новинки', path: '/new-update/' },
+                { id: 'popular', title: 'Популярное', path: '/most-popular/' },
+                { id: 'best', title: 'Лучшее', path: '/the-best/' },
+                { id: 'hd', title: 'Full HD', path: '/full-hd/' }
+            ]
         },
         {
-            id: 'xvideos',
-            name: 'XVideos',
-            experimental: true,
-            preferProxy: false,
-            mirrors: ['https://www.xvideos.com']
+            id: 'tizam', name: 'Tizam', exp: true, preferProxy: true,
+            mirrors: ['https://big.tizam.ru', 'https://tizam.org', 'https://tizam.top'],
+            groups: [
+                { id: 'new', title: 'Новинки', path: '/new/' },
+                { id: 'popular', title: 'Популярное', path: '/popular/' },
+                { id: 'best', title: 'Лучшее', path: '/best/' },
+                { id: 'hd', title: 'HD', path: '/hd/' }
+            ]
         },
         {
-            id: 'tizam',
-            name: 'Tizam',
-            experimental: true,
-            preferProxy: true,
-            mirrors: ['https://big.tizam.ru', 'https://tizam.org', 'https://tizam.top']
+            id: 'hqporner', name: 'HQPorner', exp: true, preferProxy: true,
+            mirrors: ['https://hqporner.com'],
+            groups: [
+                { id: 'new', title: 'Новинки', path: '/' },
+                { id: 'popular', title: 'Топ', path: '/top/' },
+                { id: 'best', title: 'Лучшее', path: '/best/' },
+                { id: 'hd', title: 'HD', path: '/hdporn/' }
+            ]
         },
         {
-            id: 'hqporner',
-            name: 'HQPorner',
-            experimental: true,
-            preferProxy: true,
-            mirrors: ['https://hqporner.com']
+            id: 'eporner', name: 'Eporner', exp: true, preferProxy: true,
+            mirrors: ['https://www.eporner.com'],
+            groups: [
+                { id: 'new', title: 'Новинки', path: '/new/' },
+                { id: 'popular', title: 'Популярное', path: '/top/' },
+                { id: 'best', title: 'Лучшее', path: '/best/' },
+                { id: 'hd', title: 'HD', path: '/hd/' }
+            ]
         },
         {
-            id: 'eporner',
-            name: 'Eporner',
-            experimental: true,
-            preferProxy: true,
-            mirrors: ['https://www.eporner.com']
-        },
-        {
-            id: 'pornhub',
-            name: 'Pornhub',
-            experimental: true,
-            preferProxy: true,
-            mirrors: ['https://www.pornhub.com']
+            id: 'pornhub', name: 'Pornhub', exp: true, preferProxy: true,
+            mirrors: ['https://www.pornhub.com'],
+            groups: [
+                { id: 'new', title: 'Новинки', path: '/video?o=mr' },
+                { id: 'popular', title: 'Популярное', path: '/video?o=mv' },
+                { id: 'best', title: 'Лучшее', path: '/video?o=tr' },
+                { id: 'long', title: 'Длинные', path: '/video?o=lg' }
+            ]
         }
     ];
 
-    var cache = {};
-    var RequestClass = window.Lampa && (Lampa.Reguest || Lampa.Network);
-
-    /* ----------------------------- UTILITIES ----------------------------- */
+    /* ---------------------------- UTILS ---------------------------- */
 
     function log() {
-        if (!DEBUG || !window.console) return;
-        console.log.apply(console, ['[Lampa Adult ' + VERSION + ']'].concat([].slice.call(arguments)));
+        if (DEBUG && window.console) console.log.apply(console, ['[Lampa Adult ' + VERSION + ']'].concat([].slice.call(arguments)));
     }
-
-    function storageGet(key, fallback) {
-        try {
-            var value = Lampa.Storage.get(key, fallback);
-            return value === undefined || value === null ? fallback : value;
-        } catch (e) {
-            return fallback;
-        }
+    function sGet(k, def) {
+        try { var v = Lampa.Storage.get(k, def); return (v === undefined || v === null) ? def : v; } catch (e) { return def; }
     }
-
-    function storageSet(key, value) {
-        try { Lampa.Storage.set(key, value); } catch (e) {}
-    }
+    function sSet(k, v) { try { Lampa.Storage.set(k, v); } catch (e) {} }
 
     function getSource(id) {
-        var wanted = id || storageGet(STORAGE_SOURCE, 'lenporno');
-        for (var i = 0; i < SOURCES.length; i++) {
-            if (SOURCES[i].id === wanted) return SOURCES[i];
-        }
+        var key = id || sGet(STORAGE_SOURCE, 'lenporno');
+        for (var i = 0; i < SOURCES.length; i++) if (SOURCES[i].id === key) return SOURCES[i];
         return SOURCES[0];
     }
+    function getGroup(src, id) {
+        for (var i = 0; i < src.groups.length; i++) if (src.groups[i].id === id) return src.groups[i];
+        return src.groups[0];
+    }
 
-    function decode(value) {
-        return String(value || '')
-            .replace(/&quot;/gi, '"')
-            .replace(/&#0?39;|&apos;|&#x27;/gi, "'")
-            .replace(/&lt;/gi, '<')
-            .replace(/&gt;/gi, '>')
-            .replace(/&amp;/gi, '&')
-            .replace(/\\u0026/gi, '&')
-            .replace(/\\u003d/gi, '=')
-            .replace(/\\u002f/gi, '/')
-            .replace(/\\\//g, '/')
-            .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(parseInt(n, 10)); })
+    function decode(v) {
+        return String(v || '')
+            .replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;|&#x27;/gi, "'")
+            .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&amp;/gi, '&')
+            .replace(/\\u0026/gi, '&').replace(/\\u003d/gi, '=').replace(/\\u002f/gi, '/').replace(/\\\//g, '/')
+            .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(+n); })
             .replace(/&#x([0-9a-f]+);/gi, function (_, n) { return String.fromCharCode(parseInt(n, 16)); });
     }
-
     function attr(tag, name) {
-        var re = new RegExp("\\b" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", 'i');
-        var match = String(tag || '').match(re);
-        return match ? decode(match[1] || match[2] || match[3] || '') : '';
+        var m = String(tag || '').match(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i'));
+        return m ? decode(m[1] || m[2] || m[3] || '') : '';
+    }
+    function abs(url, base) {
+        if (!url) return '';
+        url = decode(String(url).trim().replace(/^['"]|['"]$/g, ''));
+        if (/^(data:|blob:|javascript:)/i.test(url)) return '';
+        if (/^https?:\/\//i.test(url)) return url;
+        if (url.indexOf('//') === 0) return 'https:' + url;
+        var host = String(base || '').match(/^(https?:\/\/[^\/]+)/i);
+        if (!host) return url;
+        return url.charAt(0) === '/' ? host[1] + url : host[1] + '/' + url.replace(/^\.\//, '');
+    }
+    function text(v) {
+        return decode(String(v || '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).trim();
     }
 
-    function resolveUrl(value, baseUrl) {
-        if (!value) return '';
-        value = decode(String(value).trim().replace(/^['"]|['"]$/g, ''));
-        if (/^(data:|blob:|javascript:)/i.test(value)) return '';
-
+    function normalizeUrl(url) {
+        if (!url) return '';
         try {
-            if (typeof URL !== 'undefined') return new URL(value, baseUrl).href;
-        } catch (e) {}
-
-        if (/^https?:\/\//i.test(value)) return value;
-        if (value.indexOf('//') === 0) return 'https:' + value;
-
-        var base = String(baseUrl || '').split('#')[0].split('?')[0];
-        if (value.charAt(0) === '/') {
-            var host = base.match(/^(https?:\/\/[^/]+)/i);
-            return host ? host[1] + value : value;
-        }
-        return base.substring(0, base.lastIndexOf('/') + 1) + value;
+            var p = String(url).replace(/^https?:\/\/[^\/]+/i, '').split('?')[0].split('#')[0];
+            return p.replace(/\/$/, '');
+        } catch (e) { return String(url).split('?')[0]; }
     }
 
-    function htmlText(value) {
-        return decode(String(value || '')
-            .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')).trim();
+    function isChallenge(html) {
+        var s = String(html || '').slice(0, 60000).toLowerCase();
+        var head = s.slice(0, 2500);
+        return /just a moment|cf-chl-|cloudflare ray id|verify you are human|captcha|access denied|upstream_unreachable|service_unavailable|rate_limited|owner_opted_out/.test(s) ||
+            /^(?:\s|<[^>]+>)*(?:403 forbidden|forbidden|502 bad gateway|503 service unavailable|504 gateway timeout)/i.test(head);
     }
 
-    function preview(value, limit) {
-        return htmlText(String(value || '').slice(0, 1800)).slice(0, limit || 100);
-    }
-
-    function isChallenge(body) {
-        var value = String(body || '').slice(0, 60000).toLowerCase();
-        return /just a moment|cf-chl-|cloudflare ray id|verify you are human|captcha|access denied|age verification|ageverifybox|verify your age|upstream_unreachable|service_unavailable|rate_limited|owner_opted_out/.test(value);
-    }
-
-    function classifyBody(body) {
-        var value = String(body || '');
-        if (!value || value.length < 40) return 'короткий ответ (' + value.length + ' симв.)';
-        if (isChallenge(value)) {
-            if (/age.?verif|verify your age/i.test(value)) return 'возрастная проверка (' + value.length + ' симв.)';
-            return 'Cloudflare/CAPTCHA (' + value.length + ' симв.)';
-        }
-        if (/upstream_unreachable|service_unavailable|rate_limited|owner_opted_out/i.test(value)) return 'ошибка прокси';
+    function classifyBody(body, statusCode) {
+        var v = String(body || '');
+        if (!v || v.length < 40) return 'короткий ответ (' + v.length + ')';
+        if (statusCode === 521 || statusCode === 522 || statusCode === 503 || statusCode === 504)
+            return 'шлюз/сервер HTTP ' + statusCode;
+        if (statusCode === 403) return 'HTTP 403 (CF/блок)';
+        if (statusCode === 429) return 'HTTP 429 (лимит)';
+        var h = v.slice(0, 2000).toLowerCase();
+        if (/521 web server is down|error 521/i.test(h)) return 'CF 521: сервер источника лежит';
+        if (/just a moment|cf-chl-|cloudflare ray id|verify you are human|captcha/i.test(h)) return 'CF/CAPTCHA';
+        if (/age.?verif|verify your age/i.test(h)) return 'возрастная проверка';
+        if (/upstream_unreachable|service_unavailable|rate_limited/i.test(h)) return 'ошибка прокси';
         return '';
     }
 
-    function normalizeMode(mode) {
-        return PROXIES[mode] ? mode : 'direct';
-    }
+    /* ---------------------------- MIRRORS (только ручное обновление) ---------------------------- */
 
-    function getModes(source) {
-        var selected = storageGet(STORAGE_MODE, 'auto');
-        if (selected !== 'auto') return [normalizeMode(selected)];
-
-        var modes = source && source.preferProxy
-            ? ['codetabs', 'allorigins', 'corsproxy', 'cors', 'direct']
-            : ['direct', 'codetabs', 'allorigins', 'corsproxy', 'cors'];
-
-        var last = storageGet(STORAGE_LAST_MODE + source.id, '');
-        if (last && modes.indexOf(last) > 0) {
-            modes = [last].concat(modes.filter(function (mode) { return mode !== last; }));
-        }
-        return modes;
-    }
-
-    function buildRequestUrl(url, mode) {
-        return PROXIES[mode] ? PROXIES[mode](url) : url;
-    }
-
-    function getMirrorsInOrder(source) {
-        var list = source.mirrors.slice();
-        var saved = storageGet(STORAGE_ACTIVE_MIRROR + source.id, '');
-        var index = list.indexOf(saved);
-        if (index > 0) {
-            list.splice(index, 1);
-            list.unshift(saved);
-        }
-        return list;
-    }
-
-    function setWorkingRoute(source, base, mode) {
-        storageSet(STORAGE_ACTIVE_MIRROR + source.id, base);
-        storageSet(STORAGE_LAST_MODE + source.id, mode);
-    }
-
-    function getCache(key) {
-        var item = cache[key];
-        if (!item) return null;
-        if (Date.now() - item.time > CACHE_TTL) {
-            delete cache[key];
-            return null;
-        }
-        return item.data;
-    }
-
-    function setCache(key, data) {
-        cache[key] = { time: Date.now(), data: data };
-    }
-
-    /* ------------------------------ NETWORK ------------------------------ */
-
-    function formatNetworkError(req, xhr, exception) {
-        var status = xhr && xhr.status ? 'HTTP ' + xhr.status : '';
-        var detail = '';
+    function loadMirrorsFromStorage() {
         try {
-            detail = req && req.errorDecode ? req.errorDecode(xhr, exception) : '';
-        } catch (e) {}
-        return [status, detail, exception].filter(Boolean).join(' / ') || 'сетевая ошибка';
+            var raw = localStorage.getItem(STORAGE_MIRRORS);
+            if (!raw) return null;
+            var data = JSON.parse(raw);
+            return (data && data.sources) ? data : null;
+        } catch (e) { return null; }
     }
-
-    function requestSingle(url, mode, onSuccess, onError, timeout) {
-        if (!RequestClass) {
-            onError('Lampa.Reguest / Lampa.Network не найден');
-            return;
-        }
-
-        var req = new RequestClass();
-        var method = req.native || req.quiet || req.silent;
-        if (typeof method !== 'function') {
-            onError('В Reguest не найден метод native/quiet/silent');
-            return;
-        }
-
-        var finished = false;
-        function success(data) {
-            if (finished) return;
-            finished = true;
-            onSuccess(String(data === undefined || data === null ? '' : data));
-        }
-        function failure(xhr, exception) {
-            if (finished) return;
-            finished = true;
-            onError(formatNetworkError(req, xhr, exception));
-        }
-
-        try {
-            method.call(req, buildRequestUrl(url, mode), success, failure, false, {
-                dataType: 'text',
-                timeout: timeout || REQUEST_TIMEOUT
-            });
-        } catch (error) {
-            if (!finished) {
-                finished = true;
-                onError(error && error.message ? error.message : String(error));
+    function saveMirrorsToStorage(data) {
+        try { localStorage.setItem(STORAGE_MIRRORS, JSON.stringify(data)); } catch (e) {}
+    }
+    function mergeMirrors(remote) {
+        if (!remote || !remote.sources) return;
+        SOURCES.forEach(function (src) {
+            var list = remote.sources[src.id];
+            if (Array.isArray(list) && list.length) {
+                var merged = [];
+                list.forEach(function (u) { if (u && merged.indexOf(u) === -1) merged.push(String(u)); });
+                src.mirrors.forEach(function (u) { if (merged.indexOf(u) === -1) merged.push(u); });
+                src.mirrors = merged;
             }
-        }
-    }
-
-    /*
-     * Загружает главную страницу и принимает маршрут только тогда,
-     * когда парсер действительно нашёл карточки. HTML без карточек
-     * не записывается как рабочий маршрут.
-     */
-    function requestHomepage(source, onSuccess, onError, options) {
-        options = options || {};
-        var cacheKey = 'home:' + source.id;
-        var cached = options.noCache ? null : getCache(cacheKey);
-        if (cached) {
-            onSuccess(cached.items, cached.base, cached.mode, ['кэш']);
-            return;
-        }
-
-        var mirrors = getMirrorsInOrder(source);
-        var modes = getModes(source);
-        var plan = [];
-
-        mirrors.forEach(function (base) {
-            modes.forEach(function (mode) {
-                plan.push({ base: base, mode: mode, url: base.replace(/\/$/, '') + '/' });
-            });
         });
+    }
+    function refreshMirrorsManual(callback) {
+        callback = callback || function () {};
+        if (!MIRROR_LIST_URL) { Lampa.Noty.show('URL списка зеркал не задан'); return callback(); }
 
-        var attempts = [];
-        var index = 0;
-        var attemptTotal = Math.min(plan.length, MAX_DIAG_ATTEMPTS);
+        var modes = ['direct', 'cors', 'allorigins', 'codetabs'];
+        var i = 0;
+        (function step() {
+            if (i >= modes.length) { Lampa.Noty.show('Не удалось загрузить список зеркал'); return callback(); }
+            var mode = modes[i++];
+            reqSingle(MIRROR_LIST_URL, mode, function (body) {
+                try {
+                    var data = JSON.parse(body);
+                    if (data && data.sources) {
+                        data.ts = Date.now();
+                        saveMirrorsToStorage(data);
+                        mergeMirrors(data);
+                        Lampa.Noty.show('Список зеркал обновлён');
+                        return callback();
+                    }
+                } catch (e) {}
+                step();
+            }, function () { step(); });
+        })();
+    }
+    function getActiveMirror(src) {
+        var key = STORAGE_ACTIVE_MIRROR + src.id;
+        var saved = sGet(key, '');
+        if (saved && src.mirrors.indexOf(saved) >= 0) return saved;
+        if (saved) sSet(key, '');
+        return src.mirrors[0];
+    }
+    function setActiveMirror(src, url) {
+        if (src.mirrors.indexOf(url) >= 0) sSet(STORAGE_ACTIVE_MIRROR + src.id, url);
+    }
 
-        function next() {
-            if (index >= plan.length || index >= MAX_DIAG_ATTEMPTS) {
-                onError(formatAttempts(source, attempts));
-                return;
+    /* ---------------------------- NETWORK ---------------------------- */
+
+    function getModes(src) {
+        var m = sGet(STORAGE_MODE, 'auto');
+        if (m !== 'auto') return [m];
+        if (src && src.preferProxy) return ['cors', 'codetabs', 'allorigins', 'corsproxy', 'direct'];
+        return ['direct', 'cors', 'codetabs', 'allorigins', 'corsproxy'];
+    }
+
+    function reqSingle(url, mode, ok, err) {
+        if (!RequestClass) return err && err('Нет Reguest/Network');
+        var finalUrl = PROXIES[mode] ? PROXIES[mode](url) : url;
+        var req = new RequestClass();
+        var fn = req.native || req.quiet || req.silent;
+        if (!fn) return err && err('Нет сетевого метода');
+        fn.call(req, finalUrl, function (data) {
+            ok(String(data == null ? '' : data));
+        }, function (xhr, ex) {
+            var msg = 'Сетевая ошибка';
+            try { msg = req.errorDecode ? req.errorDecode(xhr, ex) : msg; }
+            catch (e) { if (xhr && xhr.status) msg += ' HTTP ' + xhr.status; }
+            if (err) err(msg, xhr ? xhr.status : 0);
+        }, false, { dataType: 'text', timeout: REQUEST_TIMEOUT });
+    }
+
+    function requestWithMirrors(src, pathBuilder, onOk, onErr, opts) {
+        opts = opts || {};
+        var mirrors = src.mirrors.slice();
+        var active = getActiveMirror(src);
+        var idx = mirrors.indexOf(active);
+        if (idx > 0) { mirrors.splice(idx, 1); mirrors.unshift(active); }
+
+        var modes = getModes(src);
+        var lastMode = sGet(STORAGE_LAST_MODE, '');
+        if (lastMode && modes.indexOf(lastMode) > 0) {
+            modes = [lastMode].concat(modes.filter(function (m) { return m !== lastMode; }));
+        }
+
+        var mi = 0;
+        var lastErr = 'Нет рабочих зеркал';
+
+        function tryMirror() {
+            if (mi >= mirrors.length) return onErr && onErr(src.name + ': ' + lastErr);
+            var base = mirrors[mi++];
+            var url = pathBuilder(base);
+
+            if (!opts.noCache && cache[url] && Date.now() - cache[url].ts <= CACHE_TTL) {
+                return onOk(cache[url].data, 'cache', base);
             }
 
-            var current = plan[index++];
-            if (typeof options.onProgress === 'function') {
-                options.onProgress({
-                    source: source,
-                    base: current.base,
-                    mode: current.mode,
-                    attempt: index,
-                    attemptTotal: attemptTotal
+            var moi = 0;
+            function tryMode() {
+                if (moi >= modes.length) return tryMirror();
+                var mode = modes[moi++];
+                reqSingle(url, mode, function (html) {
+                    if (html.length < 40 || isChallenge(html)) {
+                        lastErr = classifyBody(html, 0) || (html.length < 40 ? 'Короткий ответ' : 'CF/CAPTCHA');
+                        log('mirror bad:', base, mode, lastErr);
+                        return tryMode();
+                    }
+                    setActiveMirror(src, base);
+                    sSet(STORAGE_LAST_MODE, mode);
+                    if (!opts.noCache) cache[url] = { ts: Date.now(), data: html };
+                    log('mirror ok:', base, mode, html.length);
+                    onOk(html, mode, base);
+                }, function (err, status) {
+                    lastErr = err || 'Ошибка запроса';
+                    log('mirror fail:', base, mode, lastErr, status);
+                    tryMode();
                 });
             }
-            requestSingle(current.url, current.mode, function (body) {
-                var problem = classifyBody(body);
-                if (problem) {
-                    attempts.push(current.base + ' [' + current.mode + ']: ' + problem + preview(body, 95));
-                    next();
-                    return;
-                }
-
-                var cards = parseCards(body, source, current.base);
-                if (!cards.length) {
-                    attempts.push(current.base + ' [' + current.mode + ']: HTML ' + body.length + ', карточек 0; «' + preview(body, 85) + '»');
-                    // Если получен полноценный HTML, но его разметка не распознана,
-                    // повторять тот же HTML через ещё четыре прокси бессмысленно.
-                    // Переходим к следующему зеркалу. Ошибки сети и challenge выше
-                    // всё ещё перебирают доступные режимы для текущего зеркала.
-                    while (index < plan.length && plan[index].base === current.base) index++;
-                    next();
-                    return;
-                }
-
-                setWorkingRoute(source, current.base, current.mode);
-                cards.forEach(function (item) {
-                    item.source = source.id;
-                    item.sourceName = source.name;
-                });
-                if (!options.noCache) setCache(cacheKey, { items: cards, base: current.base, mode: current.mode });
-
-                attempts.push(current.base + ' [' + current.mode + ']: найдено карточек ' + cards.length);
-                log('homepage ok:', source.id, current.base, current.mode, cards.length);
-                onSuccess(cards, current.base, current.mode, attempts);
-            }, function (error) {
-                attempts.push(current.base + ' [' + current.mode + ']: ' + error);
-                next();
-            }, options.timeout || REQUEST_TIMEOUT);
+            tryMode();
         }
-
-        next();
+        tryMirror();
     }
 
-    function formatAttempts(source, attempts) {
-        var lines = attempts.slice(-8);
-        return source.name + ': видео не найдены. ' + (lines.length ? lines.join(' | ') : 'нет ответа');
-    }
+    /* ---------------------------- PARSERS ---------------------------- */
 
-    function requestPageText(url, source, onSuccess, onError, options) {
-        options = options || {};
-        var modes = getModes(source);
-        var attempts = [];
-        var index = 0;
-
-        function next() {
-            if (index >= modes.length) {
-                onError(attempts.join(' | ') || 'нет ответа');
-                return;
-            }
-            var mode = modes[index++];
-            requestSingle(url, mode, function (body) {
-                var problem = classifyBody(body);
-                if (problem) {
-                    attempts.push(mode + ': ' + problem + ' ' + preview(body, 70));
-                    next();
-                    return;
-                }
-                onSuccess(body, mode);
-            }, function (error) {
-                attempts.push(mode + ': ' + error);
-                next();
-            }, options.timeout || REQUEST_TIMEOUT);
-        }
-        next();
-    }
-
-    /* ------------------------------- PARSERS ------------------------------- */
-
-    function imageFromElement(element) {
-        if (!element) return '';
-        var images = [];
-        if (element.tagName && element.tagName.toLowerCase() === 'img') images.push(element);
-        if (element.querySelectorAll) {
-            var found = element.querySelectorAll('img');
-            for (var i = 0; i < found.length && i < 8; i++) images.push(found[i]);
-        }
-
-        for (var j = 0; j < images.length; j++) {
-            var img = images[j];
-            var value = img.getAttribute('data-src') || img.getAttribute('data-original') ||
-                img.getAttribute('data-lazy-src') || img.getAttribute('data-thumb') ||
-                img.getAttribute('data-mediumthumb') || img.getAttribute('src');
-            if (!value) {
-                value = img.getAttribute('data-srcset') || img.getAttribute('srcset') || '';
-                value = value ? value.split(',')[0].trim().split(/\s+/)[0] : '';
-            }
-            if (value && !/placeholder|spinner|loading|blank\.(gif|png)|img_load|data:image/i.test(value)) return value;
-        }
-
-        var attrs = ['data-thumb', 'data-preview', 'data-poster', 'data-src', 'poster'];
-        for (var k = 0; k < attrs.length; k++) {
-            var candidate = element.getAttribute && element.getAttribute(attrs[k]);
-            if (candidate) return candidate;
-        }
-
-        var style = element.getAttribute && element.getAttribute('style') || '';
-        var bg = style.match(/background(?:-image)?\s*:[^;]*url\((['"]?)(.*?)\1\)/i);
-        return bg ? bg[2] : '';
-    }
-
-    function cardRoot(anchor) {
-        var selectors = '.thumb-block,.thumb,.video-item,.video-card,.videoPreview,.video-preview,.mbli,.item';
-        if (anchor.closest) {
-            var closest = anchor.closest(selectors);
-            if (closest) return closest;
-        }
-
-        var node = anchor;
-        for (var i = 0; i < 4 && node && node.parentElement; i++) {
-            node = node.parentElement;
-            if (node.querySelector && node.querySelector('img')) return node;
-        }
-        return anchor;
-    }
-
-    function isValidVideoUrl(href, source) {
-        if (!href || href === '#' || /^(javascript:|mailto:|tel:)/i.test(href)) return false;
-
-        var resolved = resolveUrl(href, source.mirrors[0] + '/');
-        var path = resolved.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
-
-        if (source.id === 'pornhub') return /view_video\.php/i.test(resolved) && /[?&]viewkey=/i.test(resolved);
-        if (source.id === 'eporner') return /\/video-[a-z0-9]+(?:\/|$)/i.test(path);
-        if (source.id === 'hqporner') return /\/hdporn\/[^/?#]+\.html$/i.test(path) || /\/video\/[^/?#]+\.html$/i.test(path);
-        if (source.id === 'xvideos') return /(?:^|\/)video(?:\.|)(?:[a-z0-9]{5,})(?:\/|$)/i.test(path);
-
-        if (/^\/(?:new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|tags|category|categories|page|pornstars|channels|login|register|premium|random|about|contact|privacy|terms)(?:\/|$)/i.test(path)) return false;
-
-        var parts = path.split('/').filter(Boolean);
-        if (source.id === 'lenporno') return parts.length >= 1 && parts[parts.length - 1].length > 5;
-        if (source.id === 'tizam') {
-            return /\.(?:html?|php)$/i.test(path) ||
-                /\/(?:video|videos|watch|view|post|clip|movie|v)\/[^/]{3,}/i.test(path) ||
-                (parts.length >= 2 && parts[parts.length - 1].length > 5);
-        }
-        return parts.length >= 2 && parts[parts.length - 1].length > 5;
-    }
-
-    function titleFromElement(anchor, root, poster) {
-        var title = anchor.getAttribute('title') || anchor.getAttribute('aria-label') ||
-            anchor.getAttribute('data-title') || '';
-
-        if (!title && root && root.querySelector) {
-            var node = root.querySelector('.title,.video-title,.thumb-under a,.thumb-under span,.mbtitle,[class*="title"]');
-            if (node) title = node.textContent || node.getAttribute('title') || '';
-        }
-        if (!title && root && root.querySelector) {
-            var image = root.querySelector('img[alt],img[title]');
-            if (image) title = image.getAttribute('alt') || image.getAttribute('title') || '';
-        }
-        if (!title) title = anchor.textContent || '';
-        if (!title && poster) title = poster.split('/').pop().split('?')[0].replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ');
-        return htmlText(title || 'Видео');
-    }
-
-    function durationFromText(value) {
-        var match = String(value || '').match(/\b(\d{1,3}:\d{2}(?::\d{2})?)\b/);
-        return match ? match[1] : '';
-    }
-
-    function parseCardsDom(html, source, base) {
-        if (typeof DOMParser === 'undefined') return null;
-        var documentParsed;
-        try {
-            documentParsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
-        } catch (e) {
-            return null;
-        }
-        if (!documentParsed || !documentParsed.querySelectorAll) return null;
-
-        var anchors = documentParsed.querySelectorAll('a[href]');
-        var items = [];
-        var seen = {};
-
-        for (var i = 0; i < anchors.length && items.length < MAX_ITEMS; i++) {
-            var anchor = anchors[i];
-            var href = anchor.getAttribute('href') || '';
-            if (!isValidVideoUrl(href, source)) continue;
-
-            var page = resolveUrl(href, base + '/');
-            if (seen[page]) continue;
-
-            var root = cardRoot(anchor);
-            var posterRaw = imageFromElement(anchor) || imageFromElement(root);
-            var poster = posterRaw ? resolveUrl(posterRaw, base + '/') : '';
-            var title = titleFromElement(anchor, root, posterRaw);
-            var duration = durationFromText(root && root.textContent);
-
-            seen[page] = true;
-            items.push({
-                id: page,
-                page: page,
-                url: page,
-                title: title,
-                poster: poster,
-                img: poster,
-                duration: duration,
-                source: source.id,
-                sourceName: source.name
-            });
-        }
-        return items;
-    }
-
-    function extractImageFromHtml(block) {
+    function extractImg(block) {
         var tags = String(block || '').match(/<img\b[^>]*>/gi) || [];
         for (var i = 0; i < tags.length; i++) {
-            var value = attr(tags[i], 'data-src') || attr(tags[i], 'data-original') ||
-                attr(tags[i], 'data-lazy-src') || attr(tags[i], 'data-thumb') ||
-                attr(tags[i], 'data-mediumthumb') || attr(tags[i], 'src');
-            if (!value) {
-                value = attr(tags[i], 'data-srcset') || attr(tags[i], 'srcset');
-                if (value) value = value.split(',')[0].trim().split(/\s+/)[0];
-            }
-            if (value && !/placeholder|spinner|loading|blank\.(gif|png)|img_load|data:image/i.test(value)) return value;
+            var v = attr(tags[i], 'data-src') || attr(tags[i], 'data-original') || attr(tags[i], 'data-lazy-src') ||
+                attr(tags[i], 'data-mediumthumb') || attr(tags[i], 'data-srcset') || attr(tags[i], 'srcset') || attr(tags[i], 'src');
+            if (v && v.indexOf(' ') >= 0) v = v.split(' ')[0];
+            if (v && !/img_load|blank\.(gif|png)|placeholder|spinner|loading|data:image/i.test(v)) return v;
         }
         return '';
     }
 
-    function parseCardsRegex(html, source, base) {
-        var items = [];
-        var seen = {};
-        var re = /<a\b[^>]*>[\s\S]{0,10000}?<\/a>/gi;
-        var match;
+    function extractDur(block) {
+        var m = String(block || '').match(/(?:mbtime|duration|time|length|video-duration|card__duration)[^>]*>\s*([0-9:\s]{2,12})</i) ||
+            String(block || '').match(/\b(\d{1,3}:\d{2}(?::\d{2})?)\b/);
+        return m ? text(m[1]) : '';
+    }
 
-        while ((match = re.exec(String(html || ''))) && items.length < MAX_ITEMS) {
-            var block = match[0];
-            var open = block.match(/^<a\b[^>]*>/i);
-            if (!open) continue;
+    function isValidUrl(href, src) {
+        var h = String(href || '');
+        if (!h || h === '#' || /^(javascript:|mailto:|tel:)/i.test(h)) return false;
+        var clean = h.split('?')[0].split('#')[0];
 
-            var href = attr(open[0], 'href');
-            if (!isValidVideoUrl(href, source)) continue;
-            var page = resolveUrl(href, base + '/');
-            if (seen[page]) continue;
+        if (src.id === 'pornhub') return /view_video\.php\?[^"']*viewkey=/i.test(h);
+        if (src.id === 'eporner') return /\/video-[a-z0-9]+/i.test(h);
+        if (src.id === 'hqporner') {
+            if (/^\/(?:hdporn\/?$|hdporn\/\d+\/?$|top\/?$|best\/?$|category\/?$|categories\/?$|pornstars\/?$|channels\/?$|search\/?$|page\/\d+\/?$)/i.test(clean)) return false;
+            return /\/(?:video|hdporn)\/[^/]+\.html/i.test(clean) ||
+                   /\/(?:video|hdporn)\/[a-z0-9][a-z0-9-]{2,}/i.test(clean);
+        }
 
-            var posterRaw = extractImageFromHtml(block);
-            var title = attr(open[0], 'title') || attr(open[0], 'aria-label') || attr(open[0], 'data-title');
-            if (!title) {
-                var img = (block.match(/<img\b[^>]*>/i) || [''])[0];
-                title = attr(img, 'alt') || attr(img, 'title');
+        if (/^\/(?:new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|tags|category|categories|page|pornstars|channels|login|register|premium|random)\/?$/i.test(clean)) return false;
+        var slug = clean.split('/').filter(Boolean).pop() || '';
+        return slug && !/^(new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|category|page)$/i.test(slug);
+    }
+
+    function parseCards(html, src, base) {
+        base = base || getActiveMirror(src);
+        var items = [], seen = {};
+        var blocks = src.id === 'pornhub'
+            ? (String(html || '').match(/<li\b[^>]*>[\s\S]{0,14000}?<\/li>/gi) || []).filter(function (b) {
+                return /view_video\.php\?[^"']*viewkey=/i.test(b);
+            })
+            : [];
+
+        if (!blocks.length) {
+            var re = /<a\b[^>]*>[\s\S]{0,8000}?<\/a>/gi, m;
+            while ((m = re.exec(html))) blocks.push(m[0]);
+        }
+
+        for (var i = 0; i < blocks.length && items.length < MAX_ITEMS; i++) {
+            var block = blocks[i];
+            var open = block.match(/<a\b[^>]*>/i);
+            var href = open ? attr(open[0], 'href') : '';
+            if (!isValidUrl(href, src)) continue;
+
+            var poster = extractImg(block);
+            if (!poster && src.id === 'pornhub') {
+                var im = block.match(/https?:[^"'\s<>]+\.(?:jpg|jpeg|png|webp)(?:\?[^"'\s<>]*)?/i);
+                if (im) poster = im[0];
             }
-            if (!title) {
-                var titleMatch = block.match(/(?:title|video-title|thumb-under|mbtitle)[^>]*>([\s\S]*?)<\//i);
-                if (titleMatch) title = htmlText(titleMatch[1]);
-            }
-            if (!title) title = page.split('/').filter(Boolean).pop().replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ');
+            if (!poster) continue;
 
-            var poster = posterRaw ? resolveUrl(posterRaw, base + '/') : '';
-            seen[page] = true;
+            var url = abs(href, base);
+            var key = normalizeUrl(url);
+            if (seen[key]) continue;
+            seen[key] = true;
+
+            var title = open ? (attr(open[0], 'title') || attr(open[0], 'aria-label')) : '';
+            if (!title) { var imgTag = (block.match(/<img\b[^>]*>/i) || [''])[0]; title = attr(imgTag, 'alt') || attr(imgTag, 'title'); }
+            if (!title) { var tm = block.match(/(?:card__title|preview_title|video-title|videoTitle|mbtitle|title|h5|h4|h3)[^>]*>([\s\S]*?)<\//i); if (tm) title = text(tm[1]); }
+
+            if (/\b(logo|logotip|icon|banner|sprite|pixel|blank|spinner)\b/.test((title + ' ' + poster).toLowerCase())) continue;
+
+            var pUrl = abs(poster, base);
             items.push({
-                id: page,
-                page: page,
-                url: page,
-                title: htmlText(title || 'Видео'),
-                poster: poster,
-                img: poster,
-                duration: durationFromText(htmlText(block)),
-                source: source.id,
-                sourceName: source.name
+                id: url, page: url, url: url,
+                title: text(title || 'Видео'),
+                poster: pUrl, img: pUrl,
+                duration: extractDur(block),
+                hd: /(?:^|\W)(?:hd|1080p?|720p?|4k|uhd)(?:$|\W)/i.test(title + ' ' + block.slice(0, 600)) || src.id === 'hqporner',
+                source: src.id, sourceName: src.name
             });
         }
         return items;
     }
 
-    function parseCards(html, source, base) {
-        var items = parseCardsDom(html, source, base);
-        if (items === null || !items.length) {
-            var fallback = parseCardsRegex(html, source, base);
-            if (fallback.length > (items || []).length) items = fallback;
+    function parseTotalPages(html, group) {
+        var max = 1, m;
+        var re = /[?&]page=(\d+)|\/page\/(\d+)/gi;
+        while ((m = re.exec(html))) { var n = parseInt(m[1] || m[2], 10); if (n > max && n < 10000) max = n; }
+        if (group && group.path && group.path !== '/') {
+            var numRe = new RegExp(group.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(\\d+)\\/', 'g');
+            while ((m = numRe.exec(html))) { var p = parseInt(m[1], 10); if (p > max && p < 10000) max = p; }
         }
-        log('parsed:', source.id, items.length);
-        return items || [];
+        return max;
     }
 
-    /* ------------------------------- VIDEO ------------------------------- */
-
-    function findStreams(html, pageUrl) {
-        var streams = [];
-        var quality = {};
-        var seen = {};
-        var textValue = String(html || '').replace(/\\\//g, '/');
-
-        function add(raw, label) {
-            var value = decode(String(raw || '').replace(/[\\"'<>),;]+$/g, '').trim());
-            var url = resolveUrl(value, pageUrl);
-            if (!url || !/^https?:\/\//i.test(url)) return;
-            if (!/\.(?:m3u8|mp4|m4v|mpd)(?:[?#]|$)/i.test(url)) return;
-            if (!seen[url]) {
-                seen[url] = true;
-                streams.push(url);
-            }
-            if (label) quality[String(label).replace(/p$/i, '') + 'p'] = url;
+    function pageUrl(src, base, group, page, search) {
+        page = Math.max(1, parseInt(page, 10) || 1);
+        if (search) {
+            if (src.id === 'lenporno' || src.id === 'tizam') return base + '/search/?text=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            if (src.id === 'eporner') return base + '/search/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            if (src.id === 'hqporner') return base + '/?q=' + encodeURIComponent(search) + (page > 1 ? '&page=' + page : '');
+            return base + '/video/search?search=' + encodeURIComponent(search) + '&page=' + page;
         }
+        if (src.id === 'hqporner') {
+            var bp = group.path || '/';
+            if (bp !== '/' && bp.charAt(bp.length - 1) !== '/') bp += '/';
+            return base + (page <= 1 ? bp : (bp === '/' ? '/page/' + page + '/' : bp + page + '/'));
+        }
+        if (src.id === 'lenporno' || src.id === 'eporner' || src.id === 'tizam') return base + group.path + (page > 1 ? page + '/' : '');
+        return base + group.path + (group.path.indexOf('?') >= 0 ? '&' : '?') + 'page=' + page;
+    }
 
-        var patterns = [
-            /(?:file|src|videoUrl|video_url|url|hls|mp4)\s*[:=]\s*["']([^"']+)["']/gi,
-            /setVideoUrl\w*\s*\(\s*["']([^"']+)["']/gi,
-            /(?:video_url|videoUrl|mediaUrl|contentUrl)\s*[:=]\s*["']([^"']+)["']/gi
-        ];
-        patterns.forEach(function (re) {
-            var match;
-            while ((match = re.exec(textValue))) add(match[1]);
-        });
+    /* ---------------------------- STREAMS ---------------------------- */
 
-        var labelFirst = /label\s*:\s*["'](\d{3,4}p)["'][^}]{0,800}?(?:file|src|videoUrl|url)\s*:\s*["']([^"']+)["']/gi;
-        var m;
-        while ((m = labelFirst.exec(textValue))) add(m[2], m[1]);
-
-        var fileFirst = /(?:file|src|videoUrl|url)\s*[:=]\s*["']([^"']+)["'][^}]{0,900}?(?:label|quality|height)\s*[:=]\s*["']?(\d{3,4})(?:p)?["']?/gi;
-        while ((m = fileFirst.exec(textValue))) add(m[1], m[2]);
-
-        var rawRe = /https?:\\?\/?\\?\/?[^\s"'<>\\]+?\.(?:m3u8|mp4|m4v|mpd)(?:\?[^\s"'<>\\]*)?/gi;
-        while ((m = rawRe.exec(textValue))) add(m[0]);
-
-        var iframeMatch = textValue.match(/<iframe\b[^>]*src=["']([^"']+)["']/i);
-        var iframe = iframeMatch ? resolveUrl(iframeMatch[1], pageUrl) : '';
-
-        return { streams: streams, quality: quality, iframe: iframe };
+    function findStreams(html, pageUrlVal) {
+        var streams = [], quality = {}, seen = {}, s = String(html || '').replace(/\\\//g, '/'), m;
+        function add(raw, label) {
+            var u = decode(raw).replace(/[\\\"'<>),;]+$/g, '');
+            if (u.indexOf('//') === 0) u = 'https:' + u;
+            if (!/^https?:\/\//i.test(u) || !/\.(?:m3u8|mp4|m4v|mpd)(?:[?#]|$)/i.test(u)) return;
+            if (!seen[u]) { seen[u] = true; streams.push(u); }
+            if (label) quality[label] = u;
+        }
+        var re1 = /(?:file|src|videoUrl|video_url|url|hls|mp4)\s*[:=]\s*["']([^"']+)["']/gi;
+        while ((m = re1.exec(s))) add(m[1]);
+        var re2 = /label\s*:\s*["'](\d{3,4}p)["'][^}]{0,600}?(?:file|src|videoUrl|url)\s*:\s*["']([^"']+)["']/gi;
+        while ((m = re2.exec(s))) add(m[2], m[1]);
+        var re3 = /(?:file|src|videoUrl|url)\s*[:=]\s*["']([^"']+)["'][^}]{0,800}?(?:label|quality)\s*[:=]\s*["']?(\d{3,4})(?:p)?["']?/gi;
+        while ((m = re3.exec(s))) add(m[1], m[2] + 'p');
+        var re4 = /https?:\\?\/?\\?\/?[^\s"'<>\\]+?\.(?:m3u8|mp4|m4v|mpd)(?:\?[^\s"'<>\\]*)?/gi;
+        while ((m = re4.exec(s))) add(m[0]);
+        var iframeMatch = s.match(/<iframe\b[^>]*src=["']([^"']+)["']/i);
+        return { streams: streams, quality: quality, iframe: iframeMatch ? abs(iframeMatch[1], pageUrlVal) : null };
     }
 
     function pickStream(found) {
@@ -668,483 +446,337 @@
             keys.sort(function (a, b) { return parseInt(b, 10) - parseInt(a, 10); });
             return { url: found.quality[keys[0]], quality: found.quality };
         }
-        if (found.streams && found.streams.length) {
+        if (found.streams.length) {
             found.streams.sort(function (a, b) {
-                var qa = parseInt((a.match(/(\d{3,4})p/i) || [0, 0])[1] || 0, 10);
-                var qb = parseInt((b.match(/(\d{3,4})p/i) || [0, 0])[1] || 0, 10);
-                return qb - qa;
+                return parseInt((b.match(/(\d{3,4})p/i) || [0, 0])[1], 10) - parseInt((a.match(/(\d{3,4})p/i) || [0, 0])[1], 10);
             });
             return { url: found.streams[0] };
         }
         return null;
     }
 
+    /* ---------------------------- API ---------------------------- */
+
     var Api = {
-        category: function (params, onComplete, onError) {
-            var source = getSource(params.source);
-            requestHomepage(source, function (items) {
-                onComplete({
-                    results: items,
-                    total_pages: 1,
-                    title: source.name + ' · главная',
-                    line_type: 'movie',
-                    category: source.id,
-                    source: source.id,
-                    cardClass: function (element) { return new VideoCard(element); }
+        category: function (params, onOk, onErr) {
+            var src = getSource(params.source);
+            var group = params.search
+                ? { id: 'search', title: 'Поиск: ' + params.search, path: '' }
+                : getGroup(src, params.group || params.url || 'new');
+
+            requestWithMirrors(src, function (base) {
+                return pageUrl(src, base, group, params.page || 1, params.search || '');
+            }, function (html, mode, base) {
+                var results = parseCards(html, src, base);
+                if (!results.length) {
+                    var hint = classifyBody(html, 0) || 'парсер не нашёл карточки';
+                    return onErr && onErr('HTML ' + html.length + ' симв., карточек 0 (' + hint + ') [' + base + ']');
+                }
+                results.forEach(function (item) { item.group = group.id; item.search = params.search || ''; });
+                onOk({
+                    results: results,
+                    total_pages: parseTotalPages(html, group),
+                    title: group.title, line_type: 'movie',
+                    category: group.id, source: src.id,
+                    cardClass: function (elem) { return new VideoCard(elem); }
                 });
-            }, onError);
+            }, onErr);
         },
 
-        video: function (item, callback) {
-            if (!item || !item.page) return callback(null);
-            var source = getSource(item.source);
-            requestPageText(item.page, source, function (html) {
-                var found = findStreams(html, item.page);
-                var stream = pickStream(found);
-                if (stream) return callback(stream);
-
-                if (!found.iframe) return callback(null);
-                requestPageText(found.iframe, source, function (embedHtml) {
-                    callback(pickStream(findStreams(embedHtml, found.iframe)));
-                }, function () { callback(null); }, { timeout: REQUEST_TIMEOUT });
-            }, function (error) {
-                log('video page failed:', item.page, error);
-                callback(null);
-            }, { noCache: true });
+        video: function (item, cb) {
+            if (!item || !item.page) return cb(null);
+            var src = getSource(item.source);
+            requestWithMirrors(src, function () { return item.page; }, function (html) {
+                var found = findStreams(html, item.page), stream = pickStream(found);
+                if (stream && stream.url) return cb(stream);
+                if (found.iframe) {
+                    reqSingle(found.iframe, 'direct', function (h2) {
+                        cb(pickStream(findStreams(h2, found.iframe)));
+                    }, function () {
+                        reqSingle(found.iframe, 'cors', function (h2) {
+                            cb(pickStream(findStreams(h2, found.iframe)));
+                        }, function () { cb(null); });
+                    });
+                } else cb(null);
+            }, function () { cb(null); }, { noCache: true });
         }
     };
 
-    /* -------------------------------- CARDS -------------------------------- */
+    /* ---------------------------- CARD ---------------------------- */
 
     function VideoCard(data) {
         this.data = data;
-        this.item = null;
-        this.$item = null;
-        this.img = null;
-
         this.create = function () {
-            this.$item = $(Lampa.Template.js('lampa_adult_card'));
-            this.item = this.$item && this.$item[0];
-            if (!this.item) return;
-
+            this.$item = $(Lampa.Template.js('dosug_card'));
+            this.item = this.$item[0];
             this.img = this.$item.find('.card__img')[0];
             this.$item.find('.card__title').text(data.title || 'Видео');
-            this.$item.find('.adult-card__meta').text(data.sourceName || data.source || 'VIDEO');
-            if (data.duration) this.$item.find('.adult-card__duration').text(data.duration).show();
-
+            this.$item.find('.dosug-badge--source').text(String(data.source || 'video').toUpperCase());
+            if (data.hd) this.$item.find('.dosug-badge--hd').show();
+            if (data.duration) this.$item.find('.dosug-card__duration').text(data.duration).show();
             var self = this;
-            this.$item.on('hover:focus', function () {
-                if (self.onFocus) self.onFocus(self.item, data);
-            });
-            this.$item.on('hover:enter', function () {
-                if (self.onEnter) self.onEnter(self.item, data);
-            });
+            this.$item.on('hover:focus', function () { if (self.onFocus) self.onFocus(self.item, data); });
+            this.$item.on('hover:enter', function () { if (self.onEnter) self.onEnter(self.item, data); });
             this.item.addEventListener('visible', this.visible.bind(this));
-            this.img.onerror = function () {
-                if (self.img) self.img.src = './img/img_broken.svg';
-            };
+            this.img.onload = function () { if (self.item) self.item.classList.add('card--loaded'); };
+            this.img.onerror = function () { if (self.img) self.img.src = './img/img_broken.svg'; };
         };
-
         this.visible = function () {
-            if (this.img) this.img.src = data.poster || './img/img_broken.svg';
+            if (this.img) this.img.src = data.poster || data.img || './img/img_broken.svg';
             if (this.onVisible) this.onVisible(this.item, data);
         };
-
         this.destroy = function () {
             if (this.$item) this.$item.off().remove();
-            if (this.img) {
-                this.img.onload = null;
-                this.img.onerror = null;
-                this.img.src = '';
-            }
+            if (this.img) { this.img.onload = this.img.onerror = null; this.img.src = ''; }
             this.item = this.$item = this.img = null;
         };
-
         this.render = function (js) { return js ? this.item : this.$item; };
     }
 
-    function playVideo(element) {
-        if (!element) return;
+    function playVideo(el) {
+        if (!el) return;
         Lampa.Loading.start();
-        Api.video(element, function (stream) {
+        Api.video(el, function (stream) {
             Lampa.Loading.stop();
             Lampa.Controller.toggle('content');
-
             if (!stream || !stream.url) {
-                Lampa.Noty.show('Каталог открылся, но прямая ссылка на видео не найдена. Возможно, плеер сайта изменился.');
-                return;
+                log('Прямая ссылка не найдена. Возможно, динамическая загрузка/XHR/шифрование.');
+                return Lampa.Noty.show('Не удалось извлечь ссылку на видео.');
             }
-
-            var playerData = { title: element.title || 'Видео', url: stream.url };
-            if (stream.quality && Object.keys(stream.quality).length > 1) playerData.quality = stream.quality;
-            log('play:', playerData.url);
-            Lampa.Player.play(playerData);
+            var data = { title: el.title || 'Видео', url: stream.url };
+            if (stream.quality && Object.keys(stream.quality).length > 1) data.quality = stream.quality;
+            Lampa.Player.play(data);
         });
     }
-
-    /* ---------------------------- LAMPA SCREEN ---------------------------- */
 
     function component_category(object) {
         if (typeof Lampa.InteractionCategory !== 'function') {
             return {
-                create: function () {
-                    Lampa.Noty.show('В этой сборке Lampa нет InteractionCategory.');
-                    return $('<div class="empty">Каталог недоступен</div>');
-                },
-                render: function () { return $('<div></div>'); },
-                destroy: function () {}
+                create: function () { return $('<div class="empty">API Category недоступен</div>'); },
+                render: function () { return $('<div></div>'); }, destroy: function () {}
             };
         }
-
-        var component = new Lampa.InteractionCategory(object);
-        component.create = function () {
+        var comp = new Lampa.InteractionCategory(object);
+        comp.create = function () {
             var self = this;
             if (this.activity && this.activity.loader) this.activity.loader(true);
             Api.category(object, function (data) {
                 if (self.activity && self.activity.loader) self.activity.loader(false);
                 self.build(data);
-                try { self.render().find('.category-full').addClass('lampa-adult-grid'); } catch (e) {}
-            }, function (error) {
+                try { self.render().find('.category-full').addClass('dosug-grid'); } catch (e) {}
+            }, function (err) {
                 if (self.activity && self.activity.loader) self.activity.loader(false);
                 if (self.empty) self.empty();
-                log('catalog error:', error);
-                Lampa.Noty.show(String(error || 'Не удалось загрузить главную страницу').slice(0, 210));
+                Lampa.Noty.show(String(err || 'Ошибка загрузки').slice(0, 180));
             });
         };
-
-        component.cardRender = function (params, element, card) {
-            card.onMenu = false;
-            card.onEnter = function () { playVideo(element); };
+        comp.nextPageReuest = function (params, resolve, reject) {
+            var next = {}; Object.keys(object).forEach(function (k) { next[k] = object[k]; });
+            next.page = params.page || (object.page || 1) + 1;
+            Api.category(next, resolve.bind(comp), reject.bind(comp));
         };
-        return component;
+        comp.cardRender = function (params, el, card) { card.onMenu = false; card.onEnter = function () { playVideo(el); }; };
+        return comp;
     }
 
-    /* -------------------------------- MENU -------------------------------- */
+    /* ---------------------------- MENUS ---------------------------- */
 
-    function restoreController() {
-        try { Lampa.Controller.toggle('content'); } catch (e) {}
-    }
+    function restore() { try { Lampa.Controller.toggle('content'); } catch (e) {} }
+    function select(title, items, onSelect) { Lampa.Select.show({ title: title, items: items, onSelect: onSelect, onBack: restore }); }
 
-    function showSelect(title, items, callback) {
-        Lampa.Select.show({
-            title: title,
-            items: items,
-            onSelect: callback,
-            onBack: restoreController
-        });
-    }
-
-    function openCatalog(sourceId) {
-        var source = getSource(sourceId);
+    function openCategory(srcId, grpId, search, page) {
+        var src = getSource(srcId);
+        var grp = grpId === 'search' ? { id: 'search', title: 'Поиск: ' + search } : getGroup(src, grpId);
         Lampa.Activity.push({
-            url: source.id,
-            title: 'Lampa Adult · ' + source.name,
-            component: 'lampa_adult_category',
-            page: 1,
-            source: source.id
-        });
-    }
-
-    function showSourceSelect() {
-        var current = getSource();
-        showSelect('Lampa Adult · источник', SOURCES.map(function (source) {
-            return {
-                title: source.name + (source.experimental ? ' · экспериментальный' : ''),
-                subtitle: 'Зеркало: ' + getMirrorsInOrder(source)[0],
-                selected: source.id === current.id,
-                source: source.id
-            };
-        }), function (item) {
-            storageSet(STORAGE_SOURCE, item.source);
-            Lampa.Select.close();
-            setTimeout(function () { openCatalog(item.source); }, 100);
-        });
-    }
-
-    function showModeSelect() {
-        var current = storageGet(STORAGE_MODE, 'auto');
-        var modes = [
-            { title: 'Авто: перебор доступных способов', value: 'auto' },
-            { title: 'Напрямую', value: 'direct' },
-            { title: 'CodeTabs', value: 'codetabs' },
-            { title: 'AllOrigins', value: 'allorigins' },
-            { title: 'CorsProxy', value: 'corsproxy' },
-            { title: 'cors.dev', value: 'cors' }
-        ];
-        showSelect('Lampa Adult · соединение', modes.map(function (item) {
-            return { title: (item.value === current ? '✓ ' : '') + item.title, value: item.value };
-        }), function (item) {
-            storageSet(STORAGE_MODE, item.value);
-            Lampa.Select.close();
-            Lampa.Noty.show('Режим соединения: ' + item.value);
-            setTimeout(showRootMenu, 100);
+            url: grp.id, title: 'Lampa Adult · ' + src.name + ' · ' + grp.title,
+            component: 'dosug_category', page: page || 1, source: src.id, group: grp.id, search: search || ''
         });
     }
 
     function showRootMenu() {
-        var source = getSource();
-        var mode = storageGet(STORAGE_MODE, 'auto');
-        showSelect('Lampa Adult · ' + VERSION, [
-            { title: '▶ Открыть главную · ' + source.name, action: 'open' },
-            { title: 'Источник: ' + source.name, action: 'source' },
-            { title: 'Режим соединения: ' + mode, action: 'mode' },
-            { title: 'Проверить все источники', action: 'diagnostics' }
+        var src = getSource(), mode = sGet(STORAGE_MODE, 'auto');
+        var mNames = { auto: 'Авто', direct: 'Напрямую', cors: 'cors.dev', codetabs: 'codetabs', allorigins: 'AllOrigins', corsproxy: 'corsproxy.io' };
+        select('Lampa Adult · ' + VERSION, [
+            { title: '▶ Открыть каталог (' + src.name + ' · ' + src.groups[0].title + ')', a: 'cat' },
+            { title: 'Источник: ' + src.name + (src.exp ? ' (эксп.)' : ''), a: 'src' },
+            { title: 'Группы / разделы', a: 'grp' },
+            { title: 'Поиск на ' + src.name, a: 'search' },
+            { title: 'Режим соединения: ' + (mNames[mode] || 'Авто'), a: 'mode' },
+            { title: '↻ Обновить список зеркал (вручную)', a: 'refresh' },
+            { title: 'Диагностика и проверка', a: 'diag' }
         ], function (item) {
             Lampa.Select.close();
             setTimeout(function () {
-                if (item.action === 'open') openCatalog(source.id);
-                else if (item.action === 'source') showSourceSelect();
-                else if (item.action === 'mode') showModeSelect();
-                else if (item.action === 'diagnostics') runDiagnostics();
+                if (item.a === 'cat') openCategory(src.id, src.groups[0].id, '', 1);
+                else if (item.a === 'src') showSourceSelect();
+                else if (item.a === 'grp') showGroupSelect();
+                else if (item.a === 'search') startSearch();
+                else if (item.a === 'mode') showModeSelect();
+                else if (item.a === 'refresh') refreshMirrorsManual();
+                else if (item.a === 'diag') runDiagnostics();
             }, 100);
         });
     }
 
-    /* ----------------------------- DIAGNOSTICS ----------------------------- */
-
-    function createDiagnosticsProgress() {
-        var root = document.createElement('div');
-        root.id = 'lampa-adult-progress';
-        root.style.cssText = [
-            'position:fixed',
-            'z-index:2147483000',
-            'left:50%',
-            'top:50%',
-            'transform:translate(-50%,-50%)',
-            'width:760px',
-            'max-width:88vw',
-            'box-sizing:border-box',
-            'padding:24px 28px',
-            'border-radius:14px',
-            'background:rgba(22,24,29,.97)',
-            'border:1px solid rgba(255,255,255,.16)',
-            'box-shadow:0 12px 50px rgba(0,0,0,.65)',
-            'color:#fff',
-            'font-family:Arial,sans-serif',
-            'pointer-events:none'
-        ].join(';');
-
-        function node(tag, css, value) {
-            var element = document.createElement(tag);
-            if (css) element.style.cssText = css;
-            if (value !== undefined) element.textContent = value;
-            return element;
-        }
-
-        var heading = node('div', 'display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px');
-        var headingTitle = node('div', 'font-size:23px;font-weight:700;letter-spacing:.3px', 'ПРОВЕРКА ИСТОЧНИКОВ');
-        var counter = node('div', 'font-size:23px;font-weight:700;white-space:nowrap', '0 / ' + SOURCES.length);
-        heading.appendChild(headingTitle);
-        heading.appendChild(counter);
-
-        var track = node('div', 'height:13px;border-radius:20px;overflow:hidden;background:rgba(255,255,255,.15);margin-bottom:13px');
-        var fill = node('div', 'height:100%;width:0%;border-radius:20px;background:#48b879;transition:width .2s ease');
-        track.appendChild(fill);
-
-        var remaining = node('div', 'font-size:17px;opacity:.82;margin-bottom:19px', 'Выполнено: 0 · Осталось: ' + SOURCES.length);
-        var active = node('div', 'font-size:21px;font-weight:700;margin-bottom:8px', 'Подготовка проверки…');
-        var attempt = node('div', 'font-size:16px;opacity:.9;margin-bottom:8px', 'Ожидание первого запроса');
-        var route = node('div', 'font-size:14px;opacity:.68;overflow-wrap:anywhere;line-height:1.35', '');
-        var hint = node('div', 'font-size:13px;opacity:.48;margin-top:18px', 'Проверяются главные страницы и наличие карточек. Медленные сайты могут занять до 20 секунд на попытку.');
-
-        root.appendChild(heading);
-        root.appendChild(track);
-        root.appendChild(remaining);
-        root.appendChild(active);
-        root.appendChild(attempt);
-        root.appendChild(route);
-        root.appendChild(hint);
-        document.body.appendChild(root);
-
-        return {
-            update: function (data) {
-                var total = data.total || SOURCES.length;
-                var completed = Math.min(data.completed || 0, total);
-                var fraction = completed / total;
-                if (data.attempt && data.attemptTotal) {
-                    fraction = (completed + data.attempt / data.attemptTotal) / total;
-                }
-                fraction = Math.max(0, Math.min(1, fraction));
-                counter.textContent = completed + ' / ' + total;
-                fill.style.width = Math.round(fraction * 100) + '%';
-                remaining.textContent = 'Выполнено: ' + completed + ' · Осталось: ' + Math.max(0, total - completed);
-                if (data.source) active.textContent = 'Сейчас проверяется: ' + data.source;
-                if (data.attempt && data.attemptTotal) {
-                    attempt.textContent = 'Попытка ' + data.attempt + ' из ' + data.attemptTotal + ' · способ: ' + (data.mode || '—');
-                } else if (data.status) {
-                    attempt.textContent = data.status;
-                }
-                route.textContent = data.base ? 'Зеркало: ' + data.base : '';
-            },
-            finish: function () {
-                counter.textContent = SOURCES.length + ' / ' + SOURCES.length;
-                fill.style.width = '100%';
-                remaining.textContent = 'Выполнено: ' + SOURCES.length + ' · Осталось: 0';
-                active.textContent = 'Проверка завершена';
-                attempt.textContent = 'Подготовка итогов…';
-                route.textContent = '';
-            },
-            remove: function () {
-                if (root && root.parentNode) root.parentNode.removeChild(root);
-            }
-        };
+    function showSourceSelect() {
+        var cur = getSource();
+        select('Выбор источника', SOURCES.map(function (s) {
+            return {
+                title: s.name + (s.exp ? ' · эксп.' : ''),
+                subtitle: s.id === 'lenporno' ? 'Основной' : 'Активное зеркало: ' + getActiveMirror(s),
+                selected: s.id === cur.id, id: s.id
+            };
+        }), function (it) {
+            sSet(STORAGE_SOURCE, it.id);
+            Lampa.Select.close();
+            setTimeout(showGroupSelect, 100);
+        });
     }
+
+    function showGroupSelect() {
+        var src = getSource();
+        select(src.name + ' · разделы', src.groups.map(function (g) { return { title: g.title, id: g.id }; }), function (it) {
+            Lampa.Select.close();
+            setTimeout(function () { openCategory(src.id, it.id, '', 1); }, 100);
+        });
+    }
+
+    function showModeSelect() {
+        select('Режим соединения', [
+            { title: 'Авто (рекомендуется)', m: 'auto' },
+            { title: 'Только напрямую', m: 'direct' },
+            { title: 'Только cors.dev', m: 'cors' },
+            { title: 'Только codetabs', m: 'codetabs' },
+            { title: 'Только AllOrigins', m: 'allorigins' },
+            { title: 'Только corsproxy.io', m: 'corsproxy' }
+        ], function (it) {
+            sSet(STORAGE_MODE, it.m);
+            Lampa.Select.close();
+            Lampa.Noty.show('Режим сохранён');
+            setTimeout(showRootMenu, 100);
+        });
+    }
+
+    function startSearch() {
+        var src = getSource();
+        var cb = function (q) { q = String(q || '').trim(); if (q) openCategory(src.id, 'search', q, 1); };
+        if (Lampa.Input && Lampa.Input.edit) Lampa.Input.edit({ title: 'Поиск на ' + src.name, value: '', free: true, nosave: true }, cb);
+        else cb(window.prompt('Поиск на ' + src.name, ''));
+    }
+
+    /* ---------------------------- DIAGNOSTICS ---------------------------- */
 
     function runDiagnostics() {
-        var results = [];
-        var firstCard = null;
-        var currentIndex = 0;
-        var completedSources = 0;
-        var totalSources = SOURCES.length;
-        var progress = createDiagnosticsProgress();
+        var tests = SOURCES.map(function (s) {
+            var base = getActiveMirror(s);
+            var url = (s.id === 'tizam') ? (base + '/') : pageUrl(s, base, s.groups[0], 1, '');
+            return {
+                label: s.name + ' · ' + base,
+                url: url,
+                mode: s.preferProxy ? 'cors' : 'direct',
+                src: s
+            };
+        });
 
-        function nextSource() {
-            if (currentIndex >= totalSources) {
-                progress.finish();
-                setTimeout(function () {
-                    progress.remove();
-                    showDiagnosticResults(results, firstCard);
-                }, 650);
-                return;
-            }
+        var results = [], done = 0, firstCard = null;
+        Lampa.Loading.start();
 
-            var source = SOURCES[currentIndex++];
-            progress.update({
-                completed: completedSources,
-                total: totalSources,
-                source: source.name,
-                status: 'Подготовка сетевых проверок…'
-            });
-
-            requestHomepage(source, function (items, base, mode, attempts) {
-                if (!firstCard && items.length) firstCard = items[0];
-                results.push({
-                    title: '✓ ' + source.name + ': ' + items.length + ' карточек · режим ' + mode,
-                    detail: 'Зеркало: ' + base + ' · последний успешный режим: ' + storageGet(STORAGE_LAST_MODE + source.id, '—') + ' · ' + attempts.join(' | ')
-                });
-                completedSources++;
-                progress.update({
-                    completed: completedSources,
-                    total: totalSources,
-                    source: source.name,
-                    status: 'Источник проверен: найдено ' + items.length + ' карточек'
-                });
-                nextSource();
-            }, function (error) {
-                results.push({
-                    title: '✕ ' + source.name + ': карточки не найдены · последний режим: ' + storageGet(STORAGE_LAST_MODE + source.id, 'нет'),
-                    detail: 'Зеркало: ' + getMirrorsInOrder(source)[0] + ' · ' + error
-                });
-                completedSources++;
-                progress.update({
-                    completed: completedSources,
-                    total: totalSources,
-                    source: source.name,
-                    status: 'Источник проверен: карточки не найдены'
-                });
-                nextSource();
-            }, {
-                noCache: true,
-                timeout: REQUEST_TIMEOUT,
-                onProgress: function (info) {
-                    progress.update({
-                        completed: completedSources,
-                        total: totalSources,
-                        source: info.source.name,
-                        base: info.base,
-                        mode: info.mode,
-                        attempt: info.attempt,
-                        attemptTotal: info.attemptTotal
-                    });
+        tests.forEach(function (t, i) {
+            reqSingle(t.url, t.mode, function (body) {
+                var html = String(body || '');
+                var cls = classifyBody(html, 0);
+                if (cls) {
+                    results[i] = t.label + ' [' + t.mode + '] — ' + cls + ' (' + html.length + ')';
+                } else {
+                    var cards = parseCards(html, t.src, getActiveMirror(t.src));
+                    results[i] = t.label + ' [' + t.mode + '] — HTML: ' + html.length + ' · карточек: ' + cards.length;
+                    if (cards.length) sSet(STORAGE_LAST_MODE, t.mode);
+                    if (!firstCard && t.src.id === 'lenporno' && cards.length) firstCard = cards[0];
                 }
+                finish();
+            }, function (err, status) {
+                results[i] = t.label + ' [' + t.mode + '] — ОШИБКА: ' + String(err || '?').slice(0, 60) + (status ? ' HTTP ' + status : '');
+                finish();
+            });
+        });
+
+        function finish() {
+            if (++done < tests.length) return;
+            Lampa.Loading.stop();
+            var items = results.map(function (r) { return { title: r }; });
+            items.push({ title: 'Последний успешный режим: ' + sGet(STORAGE_LAST_MODE, 'пока нет') });
+            items.push({ title: 'Источник зеркал: ' + (MIRROR_LIST_URL || 'встроенный') });
+            if (firstCard) items.push({ title: '▶ Открыть первую карточку (тест)', a: 'play', card: firstCard });
+            items.push({ title: '↻ Повторить', a: 'retry' });
+            items.push({ title: '↻ Обновить зеркала (вручную)', a: 'refresh' });
+            select('Диагностика · ' + VERSION, items, function (it) {
+                if (it.a === 'play' && it.card) playVideo(it.card);
+                else if (it.a === 'retry') runDiagnostics();
+                else if (it.a === 'refresh') refreshMirrorsManual(runDiagnostics);
             });
         }
-
-        nextSource();
     }
 
-    function showDiagnosticResults(results, firstCard) {
-        var items = results.map(function (result) {
-            return { title: result.title, subtitle: result.detail };
-        });
-
-        items.push({ title: 'Последний успешный режим хранится отдельно для каждого сайта' });
-        if (firstCard) {
-            items.push({ title: '▶ Проверить первое найденное видео', action: 'play', card: firstCard });
-        }
-        items.push({ title: '↻ Повторить диагностику', action: 'retry' });
-
-        showSelect('Lampa Adult · диагностика ' + VERSION, items, function (item) {
-            if (item.action === 'play' && item.card) playVideo(item.card);
-            else if (item.action === 'retry') runDiagnostics();
-        });
-    }
-
-    /* -------------------------------- STYLES -------------------------------- */
+    /* ---------------------------- STYLES ---------------------------- */
 
     function injectStyles() {
-        if (document.getElementById('lampa-adult-v061-css')) return;
+        if (window.dosug_styles_ready) return;
+        window.dosug_styles_ready = true;
         var css = ''
-            + '.category-full.lampa-adult-grid{display:grid !important;grid-template-columns:repeat(5,minmax(0,1fr)) !important;gap:.8em !important;padding:1em !important;align-items:start !important;}'
-            + '.lampa-adult-grid .adult-card{width:100% !important;max-width:100% !important;margin:0 !important;flex:none !important;}'
-            + '.adult-card .card__view{position:relative !important;width:100% !important;padding-bottom:56.25% !important;height:0 !important;overflow:hidden !important;border-radius:.45em !important;background:#1d1d1d !important;}'
-            + '.adult-card .card__img{position:absolute !important;top:0 !important;left:0 !important;width:100% !important;height:100% !important;object-fit:cover !important;}'
-            + '.adult-card .card__title{margin-top:.35em !important;font-size:.8em !important;line-height:1.2 !important;max-height:2.4em !important;overflow:hidden !important;white-space:normal !important;}'
-            + '.adult-card__meta{position:absolute;left:.35em;top:.35em;padding:.1em .4em;border-radius:.25em;background:rgba(0,0,0,.72);color:#fff;font-size:.62em;z-index:2;}'
-            + '.adult-card__duration{position:absolute;right:.35em;bottom:.35em;padding:.1em .4em;border-radius:.25em;background:rgba(0,0,0,.78);color:#fff;font-size:.65em;z-index:2;}'
-            + '@media(max-width:1199px){.category-full.lampa-adult-grid{grid-template-columns:repeat(3,minmax(0,1fr)) !important;}}'
-            + '@media(max-width:767px){.category-full.lampa-adult-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important;}}';
-        var style = document.createElement('style');
-        style.id = 'lampa-adult-v061-css';
-        style.textContent = css;
-        document.head.appendChild(style);
+            + '.category-full.dosug-grid{display:grid !important;grid-template-columns:repeat(5,minmax(0,1fr)) !important;gap:0.8em !important;padding:1em !important;align-items:start !important;}'
+            + '.category-full.dosug-grid .dosug-card{width:100% !important;max-width:100% !important;margin:0 !important;padding:0 !important;flex:none !important;float:none !important;}'
+            + '.dosug-card .card__view{position:relative !important;width:100% !important;padding-bottom:56.25% !important;height:0 !important;overflow:hidden !important;border-radius:0.45em !important;background:#1d1d1d !important;}'
+            + '.dosug-card .card__img{position:absolute !important;top:0 !important;left:0 !important;width:100% !important;height:100% !important;object-fit:cover !important;}'
+            + '.dosug-card .card__title{margin-top:0.35em !important;font-size:0.8em !important;line-height:1.2 !important;max-height:2.4em !important;overflow:hidden !important;white-space:normal !important;}'
+            + '.dosug-card__badges{position:absolute;top:0.35em;left:0.35em;display:flex;gap:0.25em;z-index:2;}'
+            + '.dosug-badge{background:rgba(0,0,0,0.72);color:#fff;padding:0.1em 0.4em;border-radius:0.25em;font-size:0.6em;font-weight:700;}'
+            + '.dosug-badge--hd{background:#e91e63;}'
+            + '.dosug-card__duration{position:absolute;right:0.35em;bottom:0.35em;background:rgba(0,0,0,0.78);color:#fff;padding:0.1em 0.4em;border-radius:0.25em;font-size:0.65em;z-index:2;}'
+            + '@media (max-width:1199px){.category-full.dosug-grid{grid-template-columns:repeat(3,minmax(0,1fr)) !important;}}'
+            + '@media (max-width:767px){.category-full.dosug-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important;}}';
+        $('head').append('<style id="dosug-grid-fix">' + css + '</style>');
     }
 
-    /* ------------------------------- REGISTER ------------------------------- */
+    /* ---------------------------- REGISTER ---------------------------- */
 
     function startPlugin() {
-        if (Lampa.Component && Lampa.Component.add &&
-            (!Lampa.Component.get || !Lampa.Component.get('lampa_adult_category'))) {
-            Lampa.Component.add('lampa_adult_category', component_category);
+        if (Lampa.Manifest) Lampa.Manifest.plugins = {
+            type: 'video', version: VERSION, name: 'Lampa Adult',
+            description: 'Lenporno (осн.) + Tizam/HQPorner/Eporner/Pornhub (эксп.)',
+            component: 'dosug'
+        };
+        injectStyles();
+        if (!$('meta[name="referrer"]').length) $('head').append('<meta name="referrer" content="no-referrer">');
+        if (Lampa.Component && Lampa.Component.add && (!Lampa.Component.get || !Lampa.Component.get('dosug_category'))) {
+            Lampa.Component.add('dosug_category', component_category);
         }
 
-        Lampa.Template.add('lampa_adult_card',
-            '<div class="card selector layer--visible layer--render adult-card">' +
-                '<div class="card__view">' +
-                    '<img src="./img/img_load.svg" class="card__img">' +
-                    '<div class="adult-card__meta"></div>' +
-                    '<div class="adult-card__duration" style="display:none"></div>' +
-                '</div>' +
-                '<div class="card__title"></div>' +
-            '</div>'
-        );
+        // Загружаем сохранённый пул (без сети). Авто-обновления нет — только вручную.
+        var stored = loadMirrorsFromStorage();
+        if (stored) mergeMirrors(stored);
 
-        injectStyles();
+        Lampa.Template.add('dosug_card',
+            '<div class="card selector layer--visible layer--render dosug-card">' +
+            '<div class="card__view"><img src="./img/img_load.svg" class="card__img">' +
+            '<div class="dosug-card__badges"><span class="dosug-badge dosug-badge--source"></span><span class="dosug-badge dosug-badge--hd" style="display:none;">HD</span></div>' +
+            '<div class="dosug-card__duration" style="display:none;"></div></div><div class="card__title"></div></div>'
+        );
 
         function addMenu() {
             var list = $('.menu .menu__list').eq(0);
-            if (!list.length || list.find('.lampa-adult-menu-item').length) return;
-
-            var button = $('<li class="menu__item selector lampa-adult-menu-item">' +
+            if (!list.length || list.find('.dosug-menu-item').length) return;
+            var btn = $('<li class="menu__item selector dosug-menu-item">' +
                 '<div class="menu__ico"><svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></div>' +
-                '<div class="menu__text">Lampa Adult</div>' +
-                '</li>');
-            button.on('hover:enter', showRootMenu);
-            button.on('hover:long', runDiagnostics);
-            list.append(button);
+                '<div class="menu__text">Lampa Adult</div></li>');
+            btn.on('hover:enter', showRootMenu).on('hover:long', runDiagnostics);
+            list.append(btn);
         }
 
         if (window.appready) addMenu();
-        else Lampa.Listener.follow('app', function (event) {
-            if (event.type === 'ready') addMenu();
-        });
-
-        log('loaded', VERSION, 'sources:', SOURCES.length);
+        else Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') addMenu(); });
+        log('plugin loaded', VERSION);
     }
 
-    if (!window.Lampa) return;
     if (window.appready) startPlugin();
-    else Lampa.Listener.follow('app', function (event) {
-        if (event.type === 'ready') startPlugin();
-    });
+    else Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') startPlugin(); });
 })();
