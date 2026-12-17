@@ -1,6 +1,6 @@
 /**
- * Lampa plugin: «Lampa Adult» v0.4.0
- * Основной источник: Lenporno (открывается сразу «Новинки»)
+ * Lampa plugin: «Lampa Adult» v0.4.1
+ * Основной источник: Lenporno
  * Дополнительно: Eporner, HQPorner, Tizam, Pornhub (экспериментально)
  */
 (function () {
@@ -9,7 +9,7 @@
     if (window.plugin_dosug_ready) return;
     window.plugin_dosug_ready = true;
 
-    var VERSION = '0.4.0';
+    var VERSION = '0.4.1';
     var DEBUG = true;
     var CACHE_TTL = 3 * 60 * 1000;
     var MAX_ITEMS = 72;
@@ -56,7 +56,7 @@
         },
         {
             id: 'tizam', name: 'Tizam',
-            base: 'https://tizam.org', // зеркало не открывается? поменяй домен здесь
+            base: 'https://tizam.org',
             experimental: true, hdGroup: 'hd',
             groups: [
                 { id: 'new', title: 'Новинки', path: '/new/' },
@@ -276,7 +276,6 @@
         return m ? textFromHtml(m[1]) : '';
     }
 
-    // отсекаем логотипы, иконки, баннеры, которые лезут в выдачу
     function isJunkCard(title, poster) {
         var probe = (String(title || '') + ' ' + String(poster || '')).toLowerCase();
         return /\b(logo|logotip|icon|banner|sprite|pixel|blank|spinner)\b/.test(probe);
@@ -428,7 +427,6 @@
         return items;
     }
 
-    // обёртки под источники: разметка тубов близкая, при необходимости точим отдельно
     function parseLenporno(html, source) { return parseTube(html, source); }
     function parseEporner(html, source) { return parseTube(html, source); }
     function parseHqporner(html, source) { return parseTube(html, source); }
@@ -716,8 +714,7 @@
                 Api.category(object, function (data) {
                     if (self.activity && self.activity.loader) self.activity.loader(false);
                     self.build(data);
-                    // широкие горизонтальные карточки, 3 в ряд (как «Коллекции» cub.red)
-                    try { self.render().find('.category-full').addClass('mapping--grid cols--3'); } catch (e) {}
+                    try { self.render().find('.category-full').addClass('mapping--grid'); } catch (e) {}
                 }, function (error) {
                     if (self.activity && self.activity.loader) self.activity.loader(false);
                     log('category error:', error);
@@ -791,7 +788,7 @@
         }[mode] || 'Авто';
 
         var items = [
-            { title: '▶ Открыть каталог (Lenporno · Новинки)', action: 'catalog' },
+            { title: 'Открыть каталог (' + source.name + ' · Новинки)', action: 'catalog' },
             { title: 'Источник: ' + source.name + (source.experimental ? ' (эксп.)' : ''), action: 'source' },
             { title: 'Группы / разделы', action: 'groups' },
             { title: 'Поиск на ' + source.name, action: 'search' },
@@ -946,13 +943,13 @@
             if (firstCard) {
                 items.push({ title: 'Постер: ' + String(firstCard.poster || '').slice(0, 85) });
                 items.push({
-                    title: '▶ Открыть первую найденную карточку (тест)',
+                    title: 'Открыть первую найденную карточку (тест)',
                     action: 'play_first',
                     card: firstCard
                 });
             }
 
-            items.push({ title: '↻ Повторить диагностику', action: 'retry' });
+            items.push({ title: 'Повторить диагностику', action: 'retry' });
 
             Lampa.Select.show({
                 title: 'Диагностика · Lampa Adult ' + VERSION,
@@ -973,16 +970,16 @@
         window.dosug_styles_ready = true;
 
         var css = ''
-            + '.dosug-card .card__view{position:relative;width:100%;padding-top:56.25%;overflow:hidden;border-radius:0.6em;background:#1d1d1d;}'
+            + '.category-full .dosug-card{width:20%;padding:0.4em;box-sizing:border-box;}'
+            + '.dosug-card .card__view{position:relative;width:100%;padding-top:56.25%;overflow:hidden;border-radius:0.5em;background:#1d1d1d;}'
             + '.dosug-card .card__img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;}'
-            + '.dosug-card .card__title{margin-top:0.4em;font-size:0.85em;line-height:1.25;}'
-            + '.dosug-card__badges{position:absolute;top:0.5em;left:0.5em;display:flex;gap:0.35em;z-index:2;}'
-            + '.dosug-badge{background:rgba(0,0,0,0.68);color:#fff;padding:0.12em 0.5em;border-radius:0.35em;font-size:0.62em;font-weight:700;letter-spacing:0.05em;}'
+            + '.dosug-card .card__title{margin-top:0.3em;font-size:0.75em;line-height:1.2;}'
+            + '.dosug-card__badges{position:absolute;top:0.35em;left:0.35em;display:flex;gap:0.25em;z-index:2;}'
+            + '.dosug-badge{background:rgba(0,0,0,0.68);color:#fff;padding:0.1em 0.4em;border-radius:0.3em;font-size:0.58em;font-weight:700;letter-spacing:0.04em;}'
             + '.dosug-badge--hd{background:#e91e63;}'
-            + '.dosug-card__duration{position:absolute;right:0.5em;bottom:0.5em;background:rgba(0,0,0,0.78);color:#fff;padding:0.12em 0.5em;border-radius:0.35em;font-size:0.68em;z-index:2;}'
-            + '.category-full.mapping--grid.cols--3 .dosug-card{width:33.33%;padding:0.6em;}'
-            + '.category-full.mapping--grid.cols--3 .dosug-card .card__title{font-size:0.8em;}'
-            + '@media screen and (max-width:767px){.category-full.mapping--grid.cols--3 .dosug-card{width:50%;}}';
+            + '.dosug-card__duration{position:absolute;right:0.35em;bottom:0.35em;background:rgba(0,0,0,0.78);color:#fff;padding:0.1em 0.4em;border-radius:0.3em;font-size:0.62em;z-index:2;}'
+            + '@media screen and (max-width:1199px){.category-full .dosug-card{width:33.333%;}}'
+            + '@media screen and (max-width:767px){.category-full .dosug-card{width:50%;}}';
 
         $('body').append('<style>' + css + '</style>');
     }
@@ -1002,7 +999,6 @@
 
         injectStyles();
 
-        // многие CDN картинок/видео блочат по Referer — просим не слать его
         try {
             if (!$('meta[name="referrer"]').length) {
                 $('head').append('<meta name="referrer" content="no-referrer">');
@@ -1041,10 +1037,8 @@
                 '<div class="menu__text">Lampa Adult</div>' +
                 '</li>');
 
-            // короткое нажатие — сразу каталог Lenporno · Новинки
-            button.on('hover:enter', openDefaultCatalog);
-            // долгое нажатие — меню: источники, разделы, поиск, режим, диагностика
-            button.on('hover:long', showRootMenu);
+            button.on('hover:enter', showRootMenu);
+            button.on('hover:long', runDiagnostics);
             list.append(button);
         }
 
