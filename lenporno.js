@@ -1,8 +1,8 @@
 /**
- * Lampa Adult v0.6.1
+ * Lampa Adult v0.6.2
  *
  * Цель этой версии: сначала добиться стабильной загрузки главной страницы
- * и карточек. Категории, группы, поиск, пагинация и автообновление зеркал убраны.
+ * и карточек. Пагинация подключается только по обнаруженному на сайте указателю следующей страницы.
  *
  * Источники:
  *   Lenporno — основной
@@ -25,6 +25,7 @@
     var CACHE_TTL = 3 * 60 * 1000;
     var REQUEST_TIMEOUT = 20000;
     var MAX_ITEMS = 72;
+    var MAX_AUTO_SKIP_PAGES = 3;
     var MAX_DIAG_ATTEMPTS = 20;
 
     var STORAGE_SOURCE = 'lampa_adult_v060_source';
@@ -72,6 +73,7 @@
     ];
 
     var cache = {};
+    var catalogPaging = Object.create(null);
     var RequestClass = window.Lampa && (Lampa.Reguest || Lampa.Network);
 
     /* ----------------------------- UTILITIES ----------------------------- */
@@ -363,6 +365,16 @@
         var cacheKey = 'home:' + source.id;
         var cached = options.noCache ? null : getCache(cacheKey);
         if (cached) {
+            var cachedState = catalogPaging[source.id];
+            if (cachedState && cachedState.firstUrl) {
+                cachedState.currentUrl = cachedState.firstUrl;
+                cachedState.nextUrl = cachedState.firstNextUrl || '';
+                cachedState.page = 1;
+                cachedState.stopped = !cachedState.nextUrl;
+                cachedState._skipDepth = 0;
+                cachedState.seen = Object.create(null);
+                Object.keys(cachedState.firstSeen || {}).forEach(function (key) { cachedState.seen[key] = true; });
+            }
             onSuccess(cached.items, cached.base, cached.mode, ['кэш']);
             return;
         }
@@ -419,6 +431,7 @@
                     item.source = source.id;
                     item.sourceName = source.name;
                 });
+                rememberInitialPage(source, current.url, body, cards, current.mode, current.base);
                 if (!options.noCache) setCache(cacheKey, { items: cards, base: current.base, mode: current.mode });
 
                 attempts.push(current.base + ' [' + current.mode + ']: найдено карточек ' + cards.length);
@@ -500,19 +513,41 @@
         return bg ? bg[2] : '';
     }
 
+    function excludedContext(element) {
+        var node = element;
+        for (var i = 0; i < 8 && node; i++, node = node.parentElement) {
+            var tag = String(node.tagName || '').toLowerCase();
+            var cls = String(node.className && node.className.baseVal !== undefined ? node.className.baseVal : (node.className || ''));
+            var id = String(node.id || '');
+            if (tag === 'header' || tag === 'nav' || tag === 'footer') return true;
+            if (/(^|[\s_-])(header|footer|nav|menu|sidebar|logo|breadcrumb|breadcrumbs|comments?|pagination|pager|social)([\s_-]|$)/i.test(cls + ' ' + id)) return true;
+            if (tag === 'main' || tag === 'body') break;
+        }
+        return false;
+    }
+
     function cardRoot(anchor) {
-        var selectors = '.thumb-block,.thumb,.video-item,.video-card,.videoPreview,.video-preview,.mbli,.item';
+        var selectors = '.thumb-block,.thumb,.video-item,.video-card,.videoPreview,.video-preview,.mbli,.shortstory,.movie-item,.item';
         if (anchor.closest) {
             var closest = anchor.closest(selectors);
-            if (closest) return closest;
+            if (closest && !excludedContext(closest)) {
+                var closestLinks = closest.querySelectorAll ? closest.querySelectorAll('a[href]') : [];
+                if (closestLinks.length <= 3 && imageFromElement(closest)) return closest;
+            }
         }
-
-        var node = anchor;
-        for (var i = 0; i < 4 && node && node.parentElement; i++) {
-            node = node.parentElement;
-            if (node.querySelector && node.querySelector('img')) return node;
+        if (imageFromElement(anchor)) return anchor;
+        var node = anchor.parentElement;
+        for (var i = 0; i < 4 && node; i++, node = node.parentElement) {
+            if (excludedContext(node)) return null;
+            var tag = String(node.tagName || '').toLowerCase();
+            if (tag === 'main' || tag === 'body') break;
+            if (node.querySelector && node.querySelector('img')) {
+                var links = node.querySelectorAll ? node.querySelectorAll('a[href]') : [];
+                if (links.length <= 2) return node;
+                break;
+            }
         }
-        return anchor;
+        return null;
     }
 
     function isValidVideoUrl(href, source) {
@@ -561,19 +596,62 @@
         return match ? match[1] : '';
     }
 
-    function normalizeCardUrl(url) {
-        var value = String(url || '').split('#')[0];
-        var q = value.indexOf('?');
-        if (q < 0) return value.replace(/\/$/, '');
-        var path = value.slice(0, q).replace(/\/$/, '');
-        var params = value.slice(q + 1).split('&').filter(function (part) {
-            if (!part) return false;
-            var name = (part.split('=')[0] || '').replace(/\+/g, ' ');
-            try { name = decodeURIComponent(name); } catch (e) {}
-            name = name.toLowerCase();
-            return !(/^utm_/.test(name) || /^(fbclid|gclid|dclid|yclid|mc_cid|mc_eid|_ga|_gl|ref|ref_src|source|igshid)$/.test(name));
-        });
-        return path + (params.length ? '?' + params.join('&') : '');
+    function normalizeCardUrl(url, source) {
+        if (!url) return '';
+        try {
+            var parsed = new URL(url);
+            parsed.hash = '';
+            parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+            parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+
+            // Для этих двух каталогов идентификатор ролика находится в пути.
+            // Query string не участвует в isValidVideoUrl(), поэтому его варианты
+            // не должны создавать несколько карточек одного и того же ролика.
+            if (source && (source.id === 'lenporno' || source.id === 'tizam')) {
+                parsed.search = '';
+            } else {
+                var remove = [];
+                parsed.searchParams.forEach(function (value, key) {
+                    if (/^(utm_.+|fbclid|gclid|yclid|_ga|_gl|ref|referrer|source|from|affiliate|mc_cid|mc_eid)$/i.test(key)) remove.push(key);
+                });
+                remove.forEach(function (key) { parsed.searchParams.delete(key); });
+                if (parsed.searchParams.sort) parsed.searchParams.sort();
+            }
+            return parsed.protocol.toLowerCase() + '//' + parsed.host.toLowerCase() + parsed.pathname + (parsed.search || '');
+        } catch (e) {
+            var fallback = String(url).split('#')[0].replace(/\/+$/, '');
+            if (source && (source.id === 'lenporno' || source.id === 'tizam')) fallback = fallback.split('?')[0];
+            else fallback = fallback.replace(/[?&](?:utm_[^=]+|fbclid|gclid|yclid|ref|source)=[^&]*/gi, '').replace(/[?&]$/, '');
+            return fallback.toLowerCase();
+        }
+    }
+
+    function normalizeCardText(value) {
+        return htmlText(value).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function normalizePosterUrl(url) {
+        if (!url) return '';
+        try {
+            var parsed = new URL(url);
+            parsed.hash = '';
+            parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+            parsed.search = '';
+            return parsed.protocol.toLowerCase() + '//' + parsed.host.toLowerCase() + parsed.pathname.toLowerCase();
+        } catch (e) {
+            return String(url).split(/[?#]/)[0].toLowerCase();
+        }
+    }
+
+    function addCardSeen(seen, item, source) {
+        var urlKey = 'url:' + normalizeCardUrl(item.page || item.url, source);
+        var titleKey = normalizeCardText(item.title);
+        var posterKey = normalizePosterUrl(item.poster || item.img);
+        var visualKey = titleKey && posterKey ? 'visual:' + titleKey + '|' + posterKey : '';
+        if (seen[urlKey] || (visualKey && seen[visualKey])) return false;
+        seen[urlKey] = true;
+        if (visualKey) seen[visualKey] = true;
+        return true;
     }
 
     function parseCardsDom(html, source, base) {
@@ -586,27 +664,30 @@
         }
         if (!documentParsed || !documentParsed.querySelectorAll) return null;
 
-        var anchors = documentParsed.querySelectorAll('a[href]');
+        var scope = documentParsed.querySelector('main') ||
+            documentParsed.querySelector('#dle-content') ||
+            documentParsed.querySelector('.main-content, #content, .content') ||
+            documentParsed.body || documentParsed;
+        var anchors = scope.querySelectorAll('a[href]');
         var items = [];
-        var seen = {};
+        var seen = Object.create(null);
 
         for (var i = 0; i < anchors.length && items.length < MAX_ITEMS; i++) {
             var anchor = anchors[i];
+            if (excludedContext(anchor)) continue;
             var href = anchor.getAttribute('href') || '';
             if (!isValidVideoUrl(href, source)) continue;
 
             var page = resolveUrl(href, base + '/');
-            var dedupKey = normalizeCardUrl(page);
-            if (!dedupKey || seen[dedupKey]) continue;
-
             var root = cardRoot(anchor);
+            if (!root || excludedContext(root)) continue;
             var posterRaw = imageFromElement(anchor) || imageFromElement(root);
-            var poster = posterRaw ? resolveUrl(posterRaw, base + '/') : '';
+            // Ссылка без обложки обычно является пунктом меню/текстовой ссылкой, а не карточкой.
+            if (!posterRaw) continue;
+            var poster = resolveUrl(posterRaw, base + '/');
             var title = titleFromElement(anchor, root, posterRaw);
             var duration = durationFromText(root && root.textContent);
-
-            seen[dedupKey] = true;
-            items.push({
+            var item = {
                 id: page,
                 page: page,
                 url: page,
@@ -616,7 +697,9 @@
                 duration: duration,
                 source: source.id,
                 sourceName: source.name
-            });
+            };
+            if (!addCardSeen(seen, item, source)) continue;
+            items.push(item);
         }
         return items;
     }
@@ -684,12 +767,183 @@
 
     function parseCards(html, source, base) {
         var items = parseCardsDom(html, source, base);
-        if (items === null || !items.length) {
-            var fallback = parseCardsRegex(html, source, base);
-            if (fallback.length > (items || []).length) items = fallback;
-        }
+        if (items === null) items = parseCardsRegex(html, source, base);
         log('parsed:', source.id, items.length);
         return items || [];
+    }
+
+    /* ----------------------------- PAGINATION ----------------------------- */
+
+    function normalizeRequestUrl(url) {
+        try {
+            var parsed = new URL(url);
+            parsed.hash = '';
+            parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+            parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/');
+            if (parsed.searchParams.sort) parsed.searchParams.sort();
+            return parsed.protocol.toLowerCase() + '//' + parsed.host.toLowerCase() + parsed.pathname + parsed.search;
+        } catch (e) {
+            return String(url || '').split('#')[0].replace(/\/+$/, '').toLowerCase();
+        }
+    }
+
+    function pageUrlFromHtml(html, currentUrl, source) {
+        if (typeof DOMParser === 'undefined') return '';
+        var doc;
+        try { doc = new DOMParser().parseFromString(String(html || ''), 'text/html'); }
+        catch (e) { return ''; }
+        if (!doc || !doc.querySelectorAll) return '';
+
+        var anchors = doc.querySelectorAll('a[href]');
+        var candidates = [];
+        for (var i = 0; i < anchors.length; i++) {
+            var a = anchors[i];
+            if (excludedContext(a) && !/(pagination|pager|pages|navigation)/i.test(String(a.className || '') + ' ' + String((a.parentElement && a.parentElement.className) || ''))) continue;
+            var href = a.getAttribute('href') || '';
+            if (!href || href === '#') continue;
+            var text = htmlText(a.textContent || a.getAttribute('aria-label') || a.getAttribute('title') || '');
+            var cls = String(a.className || '') + ' ' + String((a.parentElement && a.parentElement.className) || '');
+            var rel = String(a.getAttribute('rel') || '');
+            var isNext = /(^|\s)next(\s|$)/i.test(rel) || /next|pagination__next|page-next|next-page/i.test(cls) ||
+                /следующ|далее|вперед|вперёд|next|→|»|›/i.test(text);
+            if (!isNext) continue;
+            var candidate = resolveUrl(href, currentUrl);
+            if (!candidate || normalizeRequestUrl(candidate) === normalizeRequestUrl(currentUrl)) continue;
+            try {
+                var c = new URL(candidate), cur = new URL(currentUrl);
+                if (c.hostname.toLowerCase().replace(/^www\./, '') !== cur.hostname.toLowerCase().replace(/^www\./, '')) continue;
+            } catch (e) {}
+            candidates.push(candidate);
+        }
+
+        if (candidates.length) return candidates[0];
+
+        // Резервный поиск номера следующей страницы только внутри известных блоков пагинации.
+        var pager = doc.querySelector('.pagination, .navigation, .pages, .page-nav, .paginator, .nav-links');
+        if (pager) {
+            var pageLinks = pager.querySelectorAll('a[href]');
+            var currentNumber = 1;
+            var currentMatch = String(currentUrl).match(/[?&]p=(\d+)/i) || String(currentUrl).match(/\/page\/(\d+)/i);
+            if (currentMatch) currentNumber = parseInt(currentMatch[1], 10) + (/[?&]p=/i.test(currentUrl) ? 1 : 0);
+            for (var j = 0; j < pageLinks.length; j++) {
+                var label = htmlText(pageLinks[j].textContent || '');
+                if (parseInt(label, 10) === currentNumber + 1) {
+                    return resolveUrl(pageLinks[j].getAttribute('href'), currentUrl);
+                }
+            }
+        }
+
+        // На главной Tizam отдельный список коротких роликов имеет известную пагинацию.
+        if (source && source.id === 'tizam') {
+            try {
+                var current = new URL(currentUrl);
+                if ((current.pathname === '/' || current.pathname === '') && !current.search) {
+                    for (var k = 0; k < anchors.length; k++) {
+                        var text2 = htmlText(anchors[k].textContent || '');
+                        var href2 = anchors[k].getAttribute('href') || '';
+                        if (/все ролики|порно ролики/i.test(text2) || /^\/porn\/?$/i.test(href2)) {
+                            return resolveUrl(href2, currentUrl);
+                        }
+                    }
+                    return resolveUrl('/porn/', currentUrl);
+                }
+            } catch (e) {}
+        }
+        return '';
+    }
+
+    function rememberInitialPage(source, url, body, items, mode, base) {
+        var seen = Object.create(null);
+        (items || []).forEach(function (item) { addCardSeen(seen, item, source); });
+        var firstNextUrl = pageUrlFromHtml(body, url, source);
+        var firstSeen = Object.create(null);
+        Object.keys(seen).forEach(function (key) { firstSeen[key] = true; });
+        catalogPaging[source.id] = {
+            source: source,
+            base: base,
+            mode: mode,
+            page: 1,
+            currentUrl: url,
+            nextUrl: firstNextUrl,
+            firstUrl: url,
+            firstNextUrl: firstNextUrl,
+            seen: seen,
+            firstSeen: firstSeen,
+            stopped: false,
+            _skipDepth: 0
+        };
+    }
+
+    function categoryResponse(source, page, items, hasNext) {
+        return {
+            results: items || [],
+            page: page,
+            total_pages: hasNext ? 999 : page,
+            title: source.name + (page > 1 ? ' · продолжение' : ' · главная'),
+            line_type: 'movie',
+            category: source.id,
+            source: source.id,
+            cardClass: function (element) { return new VideoCard(element); }
+        };
+    }
+
+    function requestNextCatalogPage(source, pageNumber, onSuccess, onError) {
+        var state = catalogPaging[source.id];
+        if (!state || !state.nextUrl || state.stopped) {
+            onSuccess(categoryResponse(source, pageNumber, [], false));
+            return;
+        }
+
+        var url = state.nextUrl;
+        var modes = getModes(source);
+        if (state.mode && modes.indexOf(state.mode) > 0) {
+            modes = [state.mode].concat(modes.filter(function (mode) { return mode !== state.mode; }));
+        }
+        var modeIndex = 0;
+        var errors = [];
+
+        function tryMode() {
+            if (modeIndex >= modes.length) {
+                onError(errors.join(' | ') || 'Не удалось загрузить следующую страницу');
+                return;
+            }
+            var mode = modes[modeIndex++];
+            requestSingle(url, mode, function (body) {
+                var problem = classifyBody(body);
+                if (problem) {
+                    errors.push(mode + ': ' + problem);
+                    tryMode();
+                    return;
+                }
+
+                var items = parseCards(body, source, url);
+                var unique = [];
+                for (var i = 0; i < items.length; i++) {
+                    if (addCardSeen(state.seen, items[i], source)) unique.push(items[i]);
+                }
+                var nextUrl = pageUrlFromHtml(body, url, source);
+                state.currentUrl = url;
+                state.nextUrl = nextUrl;
+                state.page = pageNumber;
+                state.mode = mode;
+                if (!nextUrl) state.stopped = true;
+
+                // Если страница состоит только из повторов, пробуем следующую,
+                // но ограничиваем пропуск тремя страницами за один вызов.
+                state._skipDepth = state._skipDepth || 0;
+                if (!unique.length && nextUrl && state._skipDepth < MAX_AUTO_SKIP_PAGES) {
+                    state._skipDepth++;
+                    requestNextCatalogPage(source, pageNumber, onSuccess, onError);
+                    return;
+                }
+                state._skipDepth = 0;
+                onSuccess(categoryResponse(source, pageNumber, unique, !!nextUrl));
+            }, function (error) {
+                errors.push(mode + ': ' + error);
+                tryMode();
+            }, REQUEST_TIMEOUT);
+        }
+        tryMode();
     }
 
     /* ------------------------------- VIDEO ------------------------------- */
@@ -758,17 +1012,16 @@
 
     var Api = {
         category: function (params, onComplete, onError) {
+            params = params || {};
             var source = getSource(params.source);
+            var page = Math.max(1, parseInt(params.page || 1, 10));
+            if (page > 1) {
+                requestNextCatalogPage(source, page, onComplete, onError);
+                return;
+            }
             requestHomepage(source, function (items) {
-                onComplete({
-                    results: items,
-                    total_pages: 1,
-                    title: source.name + ' · главная',
-                    line_type: 'movie',
-                    category: source.id,
-                    source: source.id,
-                    cardClass: function (element) { return new VideoCard(element); }
-                });
+                var state = catalogPaging[source.id];
+                onComplete(categoryResponse(source, 1, items, !!(state && state.nextUrl)));
             }, onError);
         },
 
@@ -891,6 +1144,12 @@
                 log('catalog error:', error);
                 Lampa.Noty.show(String(error || 'Не удалось загрузить главную страницу').slice(0, 210));
             });
+        };
+
+        component.nextPageReuest = function (params, resolve, reject) {
+            params = params || object || {};
+            if (!params.source && object && object.source) params.source = object.source;
+            Api.category(params, function (data) { resolve.call(component, data); }, function (error) { reject.call(component, error); });
         };
 
         component.cardRender = function (params, element, card) {
