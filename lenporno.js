@@ -1,23 +1,25 @@
 /**
- * Lampa Adult v0.6.96b
- * - Раздельные правила Lenporno (приоритет /video/, вынос хабов в группы) и Tizam (бан /porn, быстрый fail-fast на видео).
- * - Санитайзер заголовков: без времени, качества и %, просмотры в отдельном поле views.
- * - Умный prefetch с isPrefetching, normalizeCacheKey, slug-дедупликация, failedVideoCache (120s).
- * - Приоритет потоков: mp4 480p/720p -> m3u8 -> 1080p+; прямой старт для Telegram.
+ * Lampa Adult v0.6.97b
+ * - Исправление имён: учёт img[alt]/aria-label, чистка мусорных цифр, просмотры отдельно.
+ * - Крупная сетка и читаемый шрифт под ТВ.
+ * - Догрузка страниц: внешний скролл + fallback по позиции фокуса/карточек.
+ * - Приоритет потоков: 1080p/720p/m3u8 -> 480p/lq + кэш потоков (3 мин).
+ * - Анти-логин Tizam (wp-login.php, redirect_to=, auth) и быстрый fail-fast.
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.96b';
+    var VERSION = '0.6.97b';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
     var TELEGRAM_MANIFEST_URL = '';
-    var READY_KEY = 'plugin_lampa_adult_v0696b_ready';
+    var READY_KEY = 'plugin_lampa_adult_v0697b_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
     var CACHE_TTL = 3 * 60 * 1000;
     var CATEGORY_TTL = 30 * 60 * 1000;
+    var STREAM_CACHE_TTL = 3 * 60 * 1000;
     var FAILED_VIDEO_TTL = 120000;
     var REQ_TIMEOUT = 6000;
     var VIDEO_TIMEOUT = 4200;
@@ -26,12 +28,12 @@
     var MAX_GROUPS = 140;
     var MAX_LOGS = 250;
 
-    var K_SOURCE = 'lampa_adult_v0696b_source';
-    var K_MODE = 'lampa_adult_v0696b_mode';
-    var K_MIRROR = 'lampa_adult_v0696b_mirror_';
-    var K_LAST_MODE = 'lampa_adult_v0696b_last_mode_';
-    var K_WATCHED = 'lampa_adult_v0696b_watched';
-    var K_LOGS = 'lampa_adult_v0696b_logs';
+    var K_SOURCE = 'lampa_adult_v0697b_source';
+    var K_MODE = 'lampa_adult_v0697b_mode';
+    var K_MIRROR = 'lampa_adult_v0697b_mirror_';
+    var K_LAST_MODE = 'lampa_adult_v0697b_last_mode_';
+    var K_WATCHED = 'lampa_adult_v0697b_watched';
+    var K_LOGS = 'lampa_adult_v0697b_logs';
 
     var PROXIES = {
         codetabs: function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); },
@@ -48,6 +50,7 @@
     var cache = Object.create(null);
     var catCache = Object.create(null);
     var paging = Object.create(null);
+    var streamCache = Object.create(null);
     var failedVideoCache = Object.create(null);
     var logs = [];
     var flushTimer = null;
@@ -212,12 +215,15 @@
         } catch (e) { return false; }
     }
 
-    function bodyProblem(body) {
+    function bodyProblem(body, finalUrl) {
+        var u = String(finalUrl || '');
+        if (/wp-login\.php|redirect_to=|\/login(?:[/?#]|$)/i.test(u)) return 'AUTH_REDIRECT';
         var v = String(body || '');
         if (v.length < 40) return 'короткий ответ';
         if (/error 521|521 web server/i.test(v)) return 'HTTP 521';
         if (/522 connection timed/i.test(v)) return 'HTTP 522';
         if (/just a moment|cf-chl-|cloudflare ray id|captcha|verify your age|ageverifybox/i.test(v)) return 'Cloudflare/CAPTCHA';
+        if (/<form[^>]+(?:loginform|wp-login|user_login)/i.test(v)) return 'AUTH_REDIRECT';
         return '';
     }
 
@@ -255,6 +261,20 @@
     function markFailedVideo(url) {
         var key = normalizeCacheKey(url).toLowerCase();
         if (key) failedVideoCache[key] = Date.now();
+    }
+
+    function getCachedStream(url) {
+        var key = normalizeCacheKey(url).toLowerCase();
+        var e = key && streamCache[key];
+        if (!e) return null;
+        if (Date.now() - e.time < STREAM_CACHE_TTL) return e.data;
+        delete streamCache[key];
+        return null;
+    }
+
+    function setCachedStream(url, data) {
+        var key = normalizeCacheKey(url).toLowerCase();
+        if (key && data) streamCache[key] = { time: Date.now(), data: data };
     }
 
     /* ---------------------------- NETWORK ---------------------------- */
@@ -302,9 +322,10 @@
                 var m = modes[mi++];
                 var t = isVid ? VIDEO_TIMEOUT : (src.id === 'tizam' && m === 'direct' ? TIZAM_DIRECT_TIMEOUT : REQ_TIMEOUT);
                 reqOne(u, m, t, function (body) {
-                    var prob = bodyProblem(body);
+                    var prob = bodyProblem(body, u);
                     if (prob) {
                         errs.push(m + ':' + prob);
+                        if (prob === 'AUTH_REDIRECT') return fail('AUTH_REDIRECT');
                         if (isVid && src.id === 'tizam' && /Cloudflare\/CAPTCHA|HTTP 404/i.test(prob)) return nextUrl();
                         if (isVid && prob === 'Cloudflare/CAPTCHA') return nextUrl();
                         return nextMode();
@@ -367,18 +388,34 @@
     var HUB_PATH_RE = /\/(?:category|categories|cat|genre|genres|tag|tags|model|models|pornstars|channel|channels|collections?)(?:\/|$|[?#])/i;
     var DENY_PATH_RE = /^\/(?:login|register|signup|premium|vip|about|contact|contacts|privacy|terms|dmca|faq|help|support|random|search|page|rss|sitemap)(?:\/|$)/i;
 
-    function cleanTitle(raw) {
+    function slugToTitle(url) {
+        var slug = extractSlug(url);
+        if (!slug || /^\d+$/.test(slug)) return '';
+        var words = slug.replace(/[-_]+/g, ' ').trim();
+        if (!words || words.length < 3) return '';
+        return words.charAt(0).toUpperCase() + words.slice(1);
+    }
+
+    function cleanTitle(raw, fallbackUrl) {
         var t = textClean(raw);
-        if (!t) return '';
-        t = t
-            .replace(/\b\d{1,3}:\d{2}(?::\d{2})?\b/g, ' ')
-            .replace(/\b\d{1,3}(?:[.,]\d+)?\s*%/g, ' ')
-            .replace(/\b(?:4K|2160p|1440p|1080p|720p|480p|360p|HD|FHD|UHD|60fps)\b/gi, ' ')
-            .replace(/\b\d+(?:[.,]\d+)?\s*(?:k|m|тыс\.?|млн\.?)\s*(?:просмотров|просмотра|просмотр|views?)?/gi, ' ')
-            .replace(/\s*[|•·—–]+\s*/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-        return t.replace(/^[|•·—–\s]+|[|•·—–\s]+$/g, '').trim();
+        if (t) {
+            t = t
+                .replace(/\b\d{1,3}:\d{2}(?::\d{2})?\b/g, ' ')
+                .replace(/\b\d{1,3}(?:[.,]\d+)?\s*%/g, ' ')
+                .replace(/\b(?:4K|2160p|1440p|1080p|720p|480p|360p|HD|FHD|UHD|60fps)\b/gi, ' ')
+                .replace(/\b\d+(?:[.,]\d+)?\s*(?:k|m|тыс\.?|млн\.?)\s*(?:просмотров|просмотра|просмотр|views?)?/gi, ' ')
+                .replace(/\b(?:id|code|v)\s*[:#-]?\s*\d{4,}\b/gi, ' ')
+                .replace(/\s*[|•·—–]+\s*/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .replace(/^[|•·—–\s]+|[|•·—–\s]+$/g, '')
+                .trim();
+        }
+        if (!t || /^\d{1,12}$/.test(t)) {
+            var fromSlug = slugToTitle(fallbackUrl);
+            if (fromSlug) return fromSlug;
+        }
+        return t || '';
     }
 
     function extractViews(raw) {
@@ -464,16 +501,19 @@
         return out;
     }
 
-    function pickPoster(el) {
-        if (!el) return '';
+    function pickPosterInfo(el) {
+        if (!el) return { url: '', alt: '' };
         var imgs = el.tagName && el.tagName.toLowerCase() === 'img' ? [el] : [].slice.call(el.querySelectorAll ? el.querySelectorAll('img') : [], 0, 5);
+        var alt = '';
         for (var i = 0; i < imgs.length; i++) {
+            var candidateAlt = imgs[i].getAttribute('alt') || imgs[i].getAttribute('data-alt') || '';
+            if (!alt && candidateAlt && !/^\d+$/.test(candidateAlt.trim())) alt = candidateAlt.trim();
             var v = imgs[i].getAttribute('data-src') || imgs[i].getAttribute('data-original') || imgs[i].getAttribute('data-thumb') || imgs[i].getAttribute('src') || '';
-            if (v && !/placeholder|spinner|blank\.|img_load|data:image/i.test(v)) return v;
+            if (v && !/placeholder|spinner|blank\.|img_load|data:image/i.test(v)) return { url: v, alt: alt };
         }
         var st = (el.getAttribute && el.getAttribute('style')) || '';
         var bg = st.match(/url\((['"]?)(.*?)\1\)/i);
-        return bg && bg[2] && !/data:image/i.test(bg[2]) ? bg[2] : '';
+        return { url: bg && bg[2] && !/data:image/i.test(bg[2]) ? bg[2] : '', alt: alt };
     }
 
     function parseCardsAndGroups(html, src, base) {
@@ -491,10 +531,13 @@
             if (!resolved || !isSameOrMirror(resolved, base + '/', src)) continue;
             var path = new URL(resolved).pathname;
             var root = (a.closest && a.closest('.thumb-block,.thumb,.video-item,.video-card,.shortstory,.item')) || a.parentElement || a;
-            var posterRaw = pickPoster(a) || pickPoster(root);
+            var posterInfo = pickPosterInfo(a);
+            var rootPosterInfo = pickPosterInfo(root);
+            var posterRaw = posterInfo.url || rootPosterInfo.url;
+            var altTitle = posterInfo.alt || rootPosterInfo.alt;
             var titleNode = root.querySelector && root.querySelector('.title,.video-title,.thumb-under a,h2,h3');
-            var rawTitle = (titleNode && titleNode.textContent) || a.getAttribute('data-title') || a.getAttribute('title') || a.textContent || '';
-            var title = cleanTitle(rawTitle);
+            var rawTitle = (titleNode && titleNode.textContent) || a.getAttribute('data-title') || a.getAttribute('title') || a.getAttribute('aria-label') || altTitle || a.textContent || '';
+            var title = cleanTitle(rawTitle, resolved);
 
             if (isGroupUrl(path, src)) {
                 if (title && title.length >= 2 && title.length <= 38) {
@@ -719,10 +762,11 @@
         var qMatch = (u + ' ' + String(htmlContext || '')).match(/\b(2160p|4k|1440p|1080p|720p|480p|360p|lq)\b/i);
         var tag = qMatch ? qMatch[1].toLowerCase() : '';
         var rank = 50;
-        if (!isHls && /(480p|720p|lq)/i.test(tag || u)) rank = 1;
-        else if (isHls) rank = 2;
-        else if (!isHls && /(360p)/i.test(tag || u)) rank = 3;
-        else if (/(1080p|1440p|2160p|4k)/i.test(tag || u)) rank = 4;
+        if (/(2160p|4k|1440p|1080p)/i.test(tag || u)) rank = 1;
+        else if (!isHls && /720p/i.test(tag || u)) rank = 2;
+        else if (isHls) rank = 3;
+        else if (!isHls && /480p/i.test(tag || u)) rank = 4;
+        else if (!isHls && /(360p|lq)/i.test(tag || u)) rank = 5;
         return { url: u, isHls: isHls, rank: rank };
     }
 
@@ -756,9 +800,14 @@
             if (item.source === 'telegram') {
                 return callback({ url: item.streamUrl || item.page });
             }
+            var cached = getCachedStream(item.page);
+            if (cached) {
+                addLog('video:cache', cached.url);
+                return callback(cached);
+            }
             if (isFailedVideoCached(item.page)) {
                 addLog('video:neg_cache', item.page);
-                return callback(null);
+                return callback(null, 'AUTH_OR_FAIL');
             }
             addLog('video:req', (item.source || '') + ' ' + item.page);
             var src = getSource(item.source);
@@ -766,6 +815,7 @@
                 var found = findStreams(html, item.page);
                 var picked = pickStream(found);
                 if (picked && picked.url) {
+                    setCachedStream(item.page, picked);
                     addLog('video:ok', picked.url);
                     return callback(picked);
                 }
@@ -780,6 +830,7 @@
                         markFailedVideo(item.page);
                         return callback(null);
                     }
+                    setCachedStream(item.page, emb);
                     addLog('video:iframe', emb.url);
                     callback(emb);
                 }, function () {
@@ -789,7 +840,7 @@
             }, function (err) {
                 markFailedVideo(item.page);
                 addLog('video:fail', err);
-                callback(null);
+                callback(null, err);
             });
         }
     };
@@ -802,7 +853,7 @@
             this.$item = $(Lampa.Template.js('lampa_adult_card'));
             this.item = this.$item[0];
             this.img = this.$item.find('.card__img')[0];
-            this.$item.find('.card__title').text(cleanTitle(data.title) || 'Видео');
+            this.$item.find('.card__title').text(cleanTitle(data.title, data.page) || 'Видео');
             this.$item.find('.adult-card__meta').text(data.sourceName || '');
             if (data.views) this.$item.find('.adult-card__views').text(data.views).show();
             if (data.quality) this.$item.find('.adult-card__quality').text(data.quality).show();
@@ -829,41 +880,62 @@
     function playVideo(el) {
         if (!el || !el.page) return;
         Lampa.Loading.start();
-        Api.video(el, function (stream) {
+        Api.video(el, function (stream, reason) {
             Lampa.Loading.stop();
             restoreFocus();
-            if (!stream || !stream.url) return Lampa.Noty.show('Ссылка на видео не найдена');
+            if (!stream || !stream.url) {
+                return Lampa.Noty.show(reason === 'AUTH_REDIRECT' ? 'Требуется авторизация на источнике' : 'Ссылка на видео не найдена');
+            }
             markWatched(el);
-            Lampa.Player.play({ title: cleanTitle(el.title) || 'Видео', url: stream.url });
+            Lampa.Player.play({ title: cleanTitle(el.title, el.page) || 'Видео', url: stream.url });
         });
     }
 
-    function bindSmartPrefetch(host, src, key) {
+    function bindSmartPrefetch(comp, host, src, key) {
         var scrollEl = host.find('.scroll')[0];
-        if (!scrollEl || scrollEl.__adultSmartBound) return;
-        scrollEl.__adultSmartBound = true;
+        var scrollers = [scrollEl, host[0], document.querySelector('.content .scroll'), document.querySelector('.content')].filter(Boolean);
         var timer = null;
 
-        function check() {
-            timer = null;
+        function triggerNextIfNeeded() {
             var st = paging[key];
-            if (!st || st.isPrefetching || st.loading || st.prefetch || st.stopped || !st.nextUrl) return;
-            if (st.page + 1 > st.totalPages) return;
+            if (!st || st.stopped || !st.nextUrl) return;
             var cards = host.find('.lampa-adult-grid .adult-card');
             if (!cards.length) return;
+            var refEl = scrollEl || host[0];
+            var scrollRect = refEl.getBoundingClientRect ? refEl.getBoundingClientRect() : { bottom: window.innerHeight };
+            var refCard = cards.get(Math.max(0, cards.length - 4));
             var lastCard = cards.get(cards.length - 1);
-            var refCard = cards.get(Math.max(0, cards.length - 3));
-            var scrollRect = scrollEl.getBoundingClientRect();
             var refRect = refCard.getBoundingClientRect();
-            var rowHeight = Math.max(120, lastCard.getBoundingClientRect().height || 180);
-            if (refRect.top <= scrollRect.bottom + rowHeight * 1.2) {
-                prefetchNext(src, key);
+            var rowHeight = Math.max(150, lastCard.getBoundingClientRect().height || 220);
+
+            if (refRect.top <= scrollRect.bottom + rowHeight * 1.5) {
+                if (!st.prefetch && !st.isPrefetching && !st.loading) {
+                    prefetchNext(src, key);
+                }
+                if (st.prefetch && !st.loading && typeof comp.nextPageReuest === 'function' && !comp.__adultPagingBusy) {
+                    comp.__adultPagingBusy = true;
+                    var nextP = (st.page || 1) + 1;
+                    comp.nextPageReuest({ page: nextP, source: src.id }, function (res) {
+                        comp.__adultPagingBusy = false;
+                        if (res && res.results && res.results.length && typeof comp.append === 'function') {
+                            comp.append(res.results);
+                        }
+                    }, function () { comp.__adultPagingBusy = false; });
+                }
             }
         }
 
-        scrollEl.addEventListener('scroll', function () {
-            if (!timer) timer = setTimeout(check, 160);
-        }, { passive: true });
+        function schedule() {
+            if (!timer) timer = setTimeout(function () { timer = null; triggerNextIfNeeded(); }, 180);
+        }
+
+        scrollers.forEach(function (el) {
+            if (el && !el.__adultSmartBound) {
+                el.__adultSmartBound = true;
+                el.addEventListener('scroll', schedule, { passive: true });
+            }
+        });
+        host.off('hover:focus.adultpf').on('hover:focus.adultpf', '.adult-card', schedule);
     }
 
     function componentCategory(object) {
@@ -880,7 +952,7 @@
                     self.build(makeResponse(src, object.sectionTitle || '', 1, items, !!(st && st.nextUrl)));
                     var host = self.render();
                     host.find('.category-full').addClass('lampa-adult-grid');
-                    bindSmartPrefetch(host, src, key);
+                    bindSmartPrefetch(self, host, src, key);
                 }, function (msg) {
                     if (self.activity && self.activity.loader) self.activity.loader(false);
                     var box = $('<div class="lampa-adult-state"><div class="lampa-adult-state__title">Раздел пуст или недоступен</div><div class="lampa-adult-state__msg"></div><div class="lampa-adult-state__actions"><div class="selector lampa-adult-btn" data-a="groups">К группам</div><div class="selector lampa-adult-btn" data-a="source">Источник</div></div></div>');
@@ -993,7 +1065,7 @@
                 else if (it.act === 'diag') runDiag();
                 else if (it.act === 'logs') showLogs();
                 else if (it.act === 'clear') {
-                    cache = Object.create(null); catCache = Object.create(null); paging = Object.create(null); failedVideoCache = Object.create(null);
+                    cache = Object.create(null); catCache = Object.create(null); paging = Object.create(null); streamCache = Object.create(null); failedVideoCache = Object.create(null);
                     SOURCES.forEach(function (s) { sDel(K_MIRROR + s.id); sDel(K_LAST_MODE + s.id); });
                     addLog('cfg:clear', 'done'); Lampa.Noty.show('Кэш и маршруты очищены'); setTimeout(showSystem, 80);
                 }
@@ -1021,25 +1093,25 @@
     /* ---------------------------- INIT ---------------------------- */
 
     function injectCss() {
-        if (document.getElementById('lampa-adult-v0696b-css')) return;
+        if (document.getElementById('lampa-adult-v0697b-css')) return;
         var st = document.createElement('style');
-        st.id = 'lampa-adult-v0696b-css';
+        st.id = 'lampa-adult-v0697b-css';
         st.textContent = ''
             + '@keyframes adultShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}'
-            + '.category-full.lampa-adult-grid{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(14em,1fr))!important;gap:.9em!important;padding:1em!important;}'
+            + '.category-full.lampa-adult-grid{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(20em,1fr))!important;gap:1.15em!important;padding:1.1em!important;}'
             + '.lampa-adult-grid .adult-card{width:100%!important;margin:0!important;position:relative!important;transition:transform .16s ease!important;}'
-            + '.adult-card .card__view{position:relative!important;width:100%!important;padding-bottom:56.25%!important;height:0!important;overflow:hidden!important;border-radius:.55em!important;background:linear-gradient(110deg,#1f2430 8%,#2e3648 18%,#1f2430 33%)!important;background-size:200% 100%!important;animation:adultShimmer 1.4s linear infinite!important;}'
+            + '.adult-card .card__view{position:relative!important;width:100%!important;padding-bottom:56.25%!important;height:0!important;overflow:hidden!important;border-radius:.6em!important;background:linear-gradient(110deg,#1f2430 8%,#2e3648 18%,#1f2430 33%)!important;background-size:200% 100%!important;animation:adultShimmer 1.4s linear infinite!important;}'
             + '.adult-card.is-loaded .card__view{animation:none!important;background:#1a1e27!important;}'
             + '.adult-card .card__img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:blur(14px) saturate(.75);transform:scale(1.08);opacity:0;transition:filter .36s ease,opacity .36s ease,transform .36s ease;}'
             + '.adult-card .card__img.is-loaded{filter:none;transform:none;opacity:1;}'
-            + '.adult-card .card__title{margin-top:.4em!important;font-size:.82em!important;line-height:1.25!important;max-height:2.5em!important;overflow:hidden!important;}'
-            + '.adult-card__meta,.adult-card__views,.adult-card__quality,.adult-card__watched,.adult-card__duration{position:absolute;z-index:2;padding:.12em .45em;border-radius:.3em;font-size:.62em;}'
-            + '.adult-card__meta{left:.4em;top:.4em;background:rgba(0,0,0,.72);color:#fff;}'
-            + '.adult-card__views{display:none;left:.4em;bottom:.4em;background:rgba(0,0,0,.78);color:#d7e0ea;}'
-            + '.adult-card__quality{display:none;right:.4em;top:.4em;background:#48b879;color:#08140d;font-weight:700;}'
-            + '.adult-card__watched{display:none;left:.4em;bottom:2.1em;background:rgba(0,0,0,.8);color:#48b879;font-weight:700;}'
-            + '.adult-card__duration{right:.4em;bottom:.4em;background:rgba(0,0,0,.8);color:#fff;}'
-            + '.adult-card.focus{transform:scale(1.04)!important;box-shadow:0 0 0 3px #fff,0 8px 24px rgba(72,184,121,.5)!important;border-radius:.55em!important;}'
+            + '.adult-card .card__title{margin-top:.5em!important;font-size:1.05em!important;line-height:1.3!important;max-height:2.6em!important;overflow:hidden!important;}'
+            + '.adult-card__meta,.adult-card__views,.adult-card__quality,.adult-card__watched,.adult-card__duration{position:absolute;z-index:2;padding:.14em .5em;border-radius:.32em;font-size:.68em;}'
+            + '.adult-card__meta{left:.45em;top:.45em;background:rgba(0,0,0,.72);color:#fff;}'
+            + '.adult-card__views{display:none;left:.45em;bottom:.45em;background:rgba(0,0,0,.78);color:#d7e0ea;}'
+            + '.adult-card__quality{display:none;right:.45em;top:.45em;background:#48b879;color:#08140d;font-weight:700;}'
+            + '.adult-card__watched{display:none;left:.45em;bottom:2.2em;background:rgba(0,0,0,.8);color:#48b879;font-weight:700;}'
+            + '.adult-card__duration{right:.45em;bottom:.45em;background:rgba(0,0,0,.8);color:#fff;}'
+            + '.adult-card.focus{transform:scale(1.04)!important;box-shadow:0 0 0 3px #fff,0 8px 24px rgba(72,184,121,.5)!important;border-radius:.6em!important;}'
             + '.lampa-adult-state{grid-column:1/-1;padding:2.5em 1em;text-align:center;color:#fff;}'
             + '.lampa-adult-state__actions{display:inline-flex;gap:.8em;margin-top:1em;}'
             + '.lampa-adult-btn{padding:.6em 1.1em;border-radius:.4em;background:rgba(255,255,255,.15);}';
