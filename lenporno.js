@@ -1,17 +1,17 @@
 /**
- * Lampa Adult v0.6.6
+ * Lampa Adult v0.6.7
  *
- * v0.6.6 — фоновая предзагрузка следующей страницы (prefetch с 3-й карточки с конца),
- * защита от дублирующих запросов при быстром скролле, метка «Просмотрено» на карточках,
- * возврат диагностики с прогресс-баром и очисткой кэша/маршрутов.
+ * v0.6.7 — встроенный логгер событий InteractionCategory / сети / плеера
+ * + пункт меню «Логи» после «Очистить кэш и маршруты» (просмотр,
+ * копирование в буфер обмена, очистка).
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.6';
+    var VERSION = '0.6.7';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
-    var READY_KEY = 'plugin_lampa_adult_v066_ready';
+    var READY_KEY = 'plugin_lampa_adult_v067_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
@@ -23,12 +23,14 @@
     var MAX_ITEMS = 72;
     var MAX_AUTO_SKIP_PAGES = 3;
     var MAX_DIAG_ATTEMPTS = 12;
+    var MAX_DIAG_LOGS = 300;
 
-    var STORAGE_SOURCE = 'lampa_adult_v066_source';
-    var STORAGE_MODE = 'lampa_adult_v066_network_mode';
-    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v066_active_mirror_';
-    var STORAGE_LAST_MODE = 'lampa_adult_v066_last_mode_';
-    var STORAGE_WATCHED = 'lampa_adult_v066_watched';
+    var STORAGE_SOURCE = 'lampa_adult_v067_source';
+    var STORAGE_MODE = 'lampa_adult_v067_network_mode';
+    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v067_active_mirror_';
+    var STORAGE_LAST_MODE = 'lampa_adult_v067_last_mode_';
+    var STORAGE_WATCHED = 'lampa_adult_v067_watched';
+    var STORAGE_LOGS = 'lampa_adult_v067_diag_logs';
 
     var PROXIES = {
         cors: function (url) { return 'https://proxy.cors.dev/' + url; },
@@ -62,6 +64,7 @@
     ];
 
     var cache = {};
+    var memoryLogs = [];
     var catalogPaging = Object.create(null);
     var RequestClass = window.Lampa && (Lampa.Reguest || Lampa.Network);
 
@@ -81,6 +84,91 @@
 
     function storageSet(key, value) {
         try { Lampa.Storage.set(key, value); } catch (e) {}
+    }
+
+    function pushDiagLog(tag, payload) {
+        var text = '';
+        if (payload === undefined || payload === null) text = '';
+        else if (typeof payload === 'string') text = payload;
+        else {
+            try { text = JSON.stringify(payload); } catch (e) { text = String(payload); }
+        }
+        var entry = {
+            ts: new Date().toISOString().slice(11, 23),
+            tag: String(tag || 'info'),
+            data: text.slice(0, 450)
+        };
+        memoryLogs.push(entry);
+        if (memoryLogs.length > MAX_DIAG_LOGS) memoryLogs = memoryLogs.slice(memoryLogs.length - MAX_DIAG_LOGS);
+
+        try {
+            var stored = Lampa.Storage.get(STORAGE_LOGS, []);
+            if (!Array.isArray(stored)) stored = [];
+            stored.push(entry);
+            if (stored.length > MAX_DIAG_LOGS) stored = stored.slice(stored.length - MAX_DIAG_LOGS);
+            Lampa.Storage.set(STORAGE_LOGS, stored);
+        } catch (e) {}
+    }
+
+    function getDiagLogs() {
+        try {
+            var stored = Lampa.Storage.get(STORAGE_LOGS, null);
+            if (Array.isArray(stored) && stored.length) return stored;
+        } catch (e) {}
+        return memoryLogs.slice();
+    }
+
+    function clearDiagLogs() {
+        memoryLogs = [];
+        try { Lampa.Storage.set(STORAGE_LOGS, []); } catch (e) {}
+        try { Lampa.Storage.delete(STORAGE_LOGS); } catch (e) {}
+    }
+
+    function formatDiagLogsText() {
+        var list = getDiagLogs();
+        if (!list.length) return '';
+        return list.map(function (x) {
+            return x.ts + ' [' + x.tag + '] ' + x.data;
+        }).join('\n');
+    }
+
+    function copyLogsToClipboard(onDone) {
+        var text = formatDiagLogsText();
+        if (!text) {
+            if (window.Lampa && Lampa.Noty) Lampa.Noty.show('Логов пока нет');
+            if (onDone) onDone(false);
+            return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () {
+                if (window.Lampa && Lampa.Noty) Lampa.Noty.show('Логи скопированы в буфер');
+                if (onDone) onDone(true);
+            }, function () {
+                fallbackCopy(text, onDone);
+            });
+        } else {
+            fallbackCopy(text, onDone);
+        }
+    }
+
+    function fallbackCopy(text, onDone) {
+        try {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            var ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (window.Lampa && Lampa.Noty) {
+                Lampa.Noty.show(ok ? 'Логи скопированы в буфер' : 'Не удалось скопировать автоматически');
+            }
+            if (onDone) onDone(!!ok);
+        } catch (e) {
+            if (window.Lampa && Lampa.Noty) Lampa.Noty.show('Ошибка копирования логов');
+            if (onDone) onDone(false);
+        }
     }
 
     function getSource(id) {
@@ -268,14 +356,19 @@
         options = options || {};
         var base = String(TELEGRAM_WORKER_URL || '').replace(/\/+$/, '');
         if (!/^https:\/\//i.test(base) || /YOUR-WORKER|PASTE_YOUR_API_KEY/i.test(base + TELEGRAM_API_KEY)) {
+            pushDiagLog('tg:err', 'worker not configured');
             return onError('Не настроен Cloudflare Worker.');
         }
-        if (typeof options.onProgress === 'function') {
-            options.onProgress({ source: source, base: base, mode: 'Cloudflare Worker', attempt: 1, attemptTotal: 1 });
-        }
+        pushDiagLog('tg:req', base + '/api/videos');
         var xhr = new XMLHttpRequest();
         var finished = false;
-        function fail(msg) { if (!finished) { finished = true; onError('Telegram: ' + msg); } }
+        function fail(msg) {
+            if (!finished) {
+                finished = true;
+                pushDiagLog('tg:fail', msg);
+                onError('Telegram: ' + msg);
+            }
+        }
         xhr.open('GET', base + '/api/videos', true);
         xhr.timeout = options.timeout || REQUEST_TIMEOUT;
         xhr.setRequestHeader('Authorization', 'Bearer ' + TELEGRAM_API_KEY);
@@ -292,6 +385,7 @@
                 };
             }).filter(function (i) { return !!i.page; });
             finished = true;
+            pushDiagLog('tg:ok', items.length + ' items');
             onSuccess(items, base, 'Cloudflare Worker', ['Telegram: ' + items.length]);
         };
         xhr.onerror = function () { fail('ошибка соединения'); };
@@ -313,11 +407,13 @@
                 s.seen = Object.create(null);
                 Object.keys(s.firstSeen || {}).forEach(function (k) { s.seen[k] = true; });
             }
+            pushDiagLog('home:cache', source.id + ' ' + cached.items.length + ' cards');
             return onSuccess(cached.items, cached.base, cached.mode, ['кэш']);
         }
 
         var attempts = [];
         var settled = false;
+        pushDiagLog('home:start', source.id + ' mirrors=' + getMirrorsInOrder(source).join(','));
 
         function finishOk(route, body, cards) {
             if (settled) return;
@@ -327,6 +423,7 @@
             rememberInitialPage(source, route.url, body, cards, route.mode, route.base);
             if (!options.noCache) setCache(cacheKey, { items: cards, base: route.base, mode: route.mode });
             attempts.push(route.base + ' [' + route.mode + ']: ' + cards.length + ' карточек');
+            pushDiagLog('home:ok', source.id + ' ' + route.base + ' [' + route.mode + '] cards=' + cards.length + ' next=' + (catalogPaging[source.id] && catalogPaging[source.id].nextUrl || 'none'));
             onSuccess(cards, route.base, route.mode, attempts);
         }
 
@@ -348,7 +445,9 @@
                 if (settled) return;
                 if (index >= plan.length || index >= MAX_DIAG_ATTEMPTS || Date.now() - startedAt > SOURCE_BUDGET_MS) {
                     settled = true;
-                    return onError(source.name + ': видео не найдены. ' + (attempts.slice(-6).join(' | ') || 'нет ответа'));
+                    var msg = source.name + ': видео не найдены. ' + (attempts.slice(-6).join(' | ') || 'нет ответа');
+                    pushDiagLog('home:fail', msg);
+                    return onError(msg);
                 }
                 var batch = [];
                 while (batch.length < 2 && index < plan.length && index < MAX_DIAG_ATTEMPTS) {
@@ -363,16 +462,20 @@
                     requestSingle(route.url, route.mode, function (body) {
                         if (settled) return;
                         var problem = classifyBody(body);
-                        if (problem) attempts.push(route.base + ' [' + route.mode + ']: ' + problem);
-                        else {
+                        if (problem) {
+                            attempts.push(route.base + ' [' + route.mode + ']: ' + problem);
+                            pushDiagLog('net:body', route.base + ' [' + route.mode + '] ' + problem + ' len=' + body.length);
+                        } else {
                             var cards = parseCards(body, source, route.base);
                             if (cards.length) return finishOk(route, body, cards);
                             attempts.push(route.base + ' [' + route.mode + ']: 0 карточек');
+                            pushDiagLog('parse:0', route.base + ' [' + route.mode + '] len=' + body.length + ' prev=' + preview(body, 70));
                         }
                         if (++done === batch.length) step();
                     }, function (err) {
                         if (settled) return;
                         attempts.push(route.base + ' [' + route.mode + ']: ' + err);
+                        pushDiagLog('net:err', route.base + ' [' + route.mode + '] ' + err);
                         if (++done === batch.length) step();
                     }, options.timeout || REQUEST_TIMEOUT);
                 });
@@ -387,12 +490,24 @@
                 requestSingle(directRoute.url, 'direct', function (body) {
                     if (settled) return;
                     var problem = classifyBody(body);
-                    if (problem) { attempts.push(directRoute.base + ' [direct]: ' + problem); return runGeneralPlan(); }
+                    if (problem) {
+                        attempts.push(directRoute.base + ' [direct]: ' + problem);
+                        pushDiagLog('tizam:direct', problem + ' len=' + body.length);
+                        return runGeneralPlan();
+                    }
                     var cards = parseCards(body, source, topMirror);
-                    if (!cards.length) { attempts.push(directRoute.base + ' [direct]: 0 карточек'); return runGeneralPlan(); }
+                    if (!cards.length) {
+                        attempts.push(directRoute.base + ' [direct]: 0 карточек');
+                        pushDiagLog('tizam:direct', '0 cards len=' + body.length + ' prev=' + preview(body, 70));
+                        return runGeneralPlan();
+                    }
                     finishOk(directRoute, body, cards);
                 }, function (err) {
-                    if (!settled) { attempts.push(directRoute.base + ' [direct]: ' + err); runGeneralPlan(); }
+                    if (!settled) {
+                        attempts.push(directRoute.base + ' [direct]: ' + err);
+                        pushDiagLog('tizam:direct_err', err);
+                        runGeneralPlan();
+                    }
                 }, TIZAM_DIRECT_TIMEOUT);
                 return;
             }
@@ -407,7 +522,10 @@
         var errors = [];
         var i = 0;
         function next() {
-            if (i >= modes.length) return onError(errors.join(' | ') || 'нет ответа');
+            if (i >= modes.length) {
+                pushDiagLog('page:fail', url + ' -> ' + errors.join(' | '));
+                return onError(errors.join(' | ') || 'нет ответа');
+            }
             var mode = modes[i++];
             var timeout = (source && source.id === 'tizam' && mode === 'direct') ? TIZAM_DIRECT_TIMEOUT : (options.timeout || REQUEST_TIMEOUT);
             requestSingle(url, mode, function (body) {
@@ -753,6 +871,7 @@
         if (!state || !state.nextUrl || state.stopped || state.loading || state.prefetch) return;
         var targetUrl = state.nextUrl;
         state.loading = true;
+        pushDiagLog('prefetch:start', source.id + ' ' + targetUrl);
         requestPageText(targetUrl, source, function (body, mode) {
             state.loading = false;
             if (state.nextUrl !== targetUrl) return;
@@ -761,14 +880,16 @@
             var nextUrl = pageUrlFromHtml(body, targetUrl, source);
             if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(targetUrl)) nextUrl = '';
             state.prefetch = { url: targetUrl, items: unique, nextUrl: nextUrl, mode: mode };
-            log('prefetched:', source.id, unique.length);
-        }, function () {
+            pushDiagLog('prefetch:ok', source.id + ' unique=' + unique.length + ' next=' + (nextUrl || 'none'));
+        }, function (err) {
             state.loading = false;
+            pushDiagLog('prefetch:fail', source.id + ' ' + err);
         });
     }
 
     function requestNextCatalogPage(source, pageNumber, onSuccess, onError) {
         var state = catalogPaging[source.id];
+        pushDiagLog('page:req', source.id + ' p=' + pageNumber + ' state=' + (state ? ('next=' + state.nextUrl + ' stopped=' + state.stopped) : 'null'));
         if (!state || !state.nextUrl || state.stopped) {
             return onSuccess(categoryResponse(source, pageNumber, [], false));
         }
@@ -781,6 +902,7 @@
             state.page = pageNumber;
             state.mode = pf.mode;
             if (!pf.nextUrl) state.stopped = true;
+            pushDiagLog('page:prefetch_hit', source.id + ' p=' + pageNumber + ' items=' + pf.items.length);
             return onSuccess(categoryResponse(source, pageNumber, pf.items, !!pf.nextUrl));
         }
 
@@ -808,9 +930,11 @@
                 return requestNextCatalogPage(source, pageNumber, onSuccess, onError);
             }
             state._skipDepth = 0;
+            pushDiagLog('page:ok', source.id + ' p=' + pageNumber + ' unique=' + unique.length + ' next=' + (nextUrl || 'none'));
             onSuccess(categoryResponse(source, pageNumber, unique, !!nextUrl));
         }, function (err) {
             state.loading = false;
+            pushDiagLog('page:err', source.id + ' p=' + pageNumber + ' ' + err);
             onError(err);
         });
     }
@@ -855,15 +979,24 @@
         },
         video: function (item, callback) {
             if (!item || !item.page) return callback(null);
+            pushDiagLog('video:req', (item.source || '') + ' ' + item.page);
             if (item.source === 'telegram') return callback({ url: item.streamUrl || item.page });
             var source = getSource(item.source);
             requestPageText(item.page, source, function (html) {
                 var found = findStreams(html, item.page);
                 var stream = pickStream(found);
-                if (stream) return callback(stream);
-                if (!found.iframe) return callback(null);
+                if (stream) {
+                    pushDiagLog('video:ok', stream.url);
+                    return callback(stream);
+                }
+                if (!found.iframe) {
+                    pushDiagLog('video:none', 'no stream & no iframe');
+                    return callback(null);
+                }
                 requestPageText(found.iframe, source, function (embedHtml) {
-                    callback(pickStream(findStreams(embedHtml, found.iframe)));
+                    var emb = pickStream(findStreams(embedHtml, found.iframe));
+                    pushDiagLog('video:iframe', emb ? emb.url : 'none');
+                    callback(emb);
                 }, function () { callback(null); });
             }, function () { callback(null); }, { noCache: true });
         }
@@ -928,6 +1061,7 @@
     }
 
     function renderFallbackState(container, source, message, onRetry) {
+        pushDiagLog('ui:fallback', (source ? source.id : '') + ' ' + String(message || ''));
         var box = $('<div class="lampa-adult-state">' +
             '<div class="lampa-adult-state__title">Каталог не загрузился</div>' +
             '<div class="lampa-adult-state__msg"></div>' +
@@ -969,6 +1103,7 @@
         component.nextPageReuest = function (params, resolve, reject) {
             params = params || object || {};
             if (!params.source && object && object.source) params.source = object.source;
+            pushDiagLog('ic:nextPageReuest', { page: params.page, source: params.source });
             Api.category(params, function (data) { resolve.call(component, data); }, function (err) { reject.call(component, err); });
         };
         component.cardRender = function (params, element, card) {
@@ -999,6 +1134,7 @@
     function runDiagnostics() {
         var results = [], firstCard = null, idx = 0, total = SOURCES.length;
         var progress = createDiagnosticsProgress();
+        pushDiagLog('diag:start', 'sources=' + total);
         function next() {
             if (idx >= total) {
                 progress.remove();
@@ -1024,6 +1160,50 @@
         next();
     }
 
+    /* -------------------------------- LOGS UI -------------------------------- */
+
+    function showLogsMenu() {
+        var entries = getDiagLogs();
+        var items = [
+            { title: '📋 Скопировать все логи (' + entries.length + ')', action: 'copy' },
+            { title: '🗑 Очистить логи', action: 'clear' }
+        ];
+        var tail = entries.slice(-25).reverse();
+        tail.forEach(function (entry) {
+            items.push({
+                title: entry.ts + ' · ' + entry.tag,
+                subtitle: entry.data,
+                action: 'copy'
+            });
+        });
+        showSelect('Lampa Adult · логи ' + VERSION, items, function (item) {
+            Lampa.Select.close();
+            if (item.action === 'clear') {
+                clearDiagLogs();
+                Lampa.Noty.show('Логи очищены');
+                setTimeout(showLogsMenu, 100);
+            } else {
+                copyLogsToClipboard();
+            }
+        });
+    }
+
+    function hookInteractionCategoryLogs() {
+        if (!window.Lampa || !Lampa.InteractionCategory || !Lampa.InteractionCategory.prototype) return;
+        var proto = Lampa.InteractionCategory.prototype;
+        ['nextPageReuest', 'nextPageRequest', 'next', 'append', 'build'].forEach(function (name) {
+            if (typeof proto[name] !== 'function' || proto['__adult_log_' + name]) return;
+            var orig = proto[name];
+            proto[name] = function () {
+                var args = Array.prototype.slice.call(arguments);
+                var first = args[0];
+                pushDiagLog('IC:' + name, first && typeof first === 'object' ? { page: first.page, source: first.source } : String(first || ''));
+                return orig.apply(this, args);
+            };
+            proto['__adult_log_' + name] = true;
+        });
+    }
+
     /* -------------------------------- MENU -------------------------------- */
 
     function showSelect(title, items, callback) {
@@ -1032,6 +1212,7 @@
 
     function openCatalog(sourceId) {
         var source = getSource(sourceId);
+        pushDiagLog('nav:open', source.id);
         Lampa.Activity.push({ url: source.id, title: 'Lampa Adult · ' + source.name, component: 'lampa_adult_category', page: 1, source: source.id });
     }
 
@@ -1046,6 +1227,7 @@
             };
         }), function (item) {
             storageSet(STORAGE_SOURCE, item.source);
+            pushDiagLog('cfg:source', item.source);
             Lampa.Select.close();
             setTimeout(function () { openCatalog(item.source); }, 100);
         });
@@ -1062,6 +1244,7 @@
             return { title: (m.value === current ? '✓ ' : '') + m.title, value: m.value };
         }), function (item) {
             storageSet(STORAGE_MODE, item.value);
+            pushDiagLog('cfg:mode', item.value);
             Lampa.Select.close();
             setTimeout(showRootMenu, 100);
         });
@@ -1070,12 +1253,14 @@
     function showRootMenu() {
         var source = getSource();
         var mode = storageGet(STORAGE_MODE, 'auto');
+        var logsCount = getDiagLogs().length;
         showSelect('Lampa Adult · ' + VERSION, [
             { title: '▶ Открыть главную · ' + source.name, subtitle: 'Режим: ' + mode + ' · кэш: ' + Object.keys(cache).length, action: 'open' },
             { title: 'Источник: ' + source.name, action: 'source' },
             { title: 'Режим соединения: ' + mode, action: 'mode' },
             { title: 'Проверить все источники', action: 'diagnostics' },
-            { title: 'Очистить кэш и маршруты', action: 'clear' }
+            { title: 'Очистить кэш и маршруты', action: 'clear' },
+            { title: 'Логи (' + logsCount + ')', subtitle: 'Просмотр и копирование диагностики', action: 'logs' }
         ], function (item) {
             Lampa.Select.close();
             setTimeout(function () {
@@ -1083,12 +1268,14 @@
                 else if (item.action === 'source') showSourceSelect();
                 else if (item.action === 'mode') showModeSelect();
                 else if (item.action === 'diagnostics') runDiagnostics();
+                else if (item.action === 'logs') showLogsMenu();
                 else if (item.action === 'clear') {
                     cache = {};
                     SOURCES.forEach(function (s) {
                         try { Lampa.Storage.delete(STORAGE_ACTIVE_MIRROR + s.id); } catch (e1) {}
                         try { Lampa.Storage.delete(STORAGE_LAST_MODE + s.id); } catch (e2) {}
                     });
+                    pushDiagLog('cfg:clear', 'cache & routes cleared');
                     Lampa.Noty.show('Кэш и маршруты очищены');
                     setTimeout(showRootMenu, 100);
                 }
@@ -1099,7 +1286,7 @@
     /* -------------------------------- STYLES -------------------------------- */
 
     function injectStyles() {
-        if (document.getElementById('lampa-adult-v066-css')) return;
+        if (document.getElementById('lampa-adult-v067-css')) return;
         var css = ''
             + '.category-full.lampa-adult-grid{display:grid !important;grid-template-columns:repeat(auto-fill,minmax(14em,1fr)) !important;gap:.8em !important;padding:1em env(safe-area-inset-right,1em) 1em env(safe-area-inset-left,1em) !important;align-items:start !important;}'
             + '.lampa-adult-grid .adult-card{width:100% !important;max-width:100% !important;margin:0 !important;flex:none !important;position:relative !important;transition:transform .14s ease,box-shadow .14s ease !important;}'
@@ -1121,7 +1308,7 @@
             + '.lampa-adult-btn{padding:.65em 1.2em;border-radius:.4em;background:rgba(255,255,255,.14);cursor:pointer;}'
             + '.lampa-adult-btn.focus{background:#48b879;color:#0b140e;font-weight:700;outline:none;}';
         var style = document.createElement('style');
-        style.id = 'lampa-adult-v066-css';
+        style.id = 'lampa-adult-v067-css';
         style.textContent = css;
         document.head.appendChild(style);
     }
@@ -1143,6 +1330,8 @@
             '</div>'
         );
         injectStyles();
+        hookInteractionCategoryLogs();
+        pushDiagLog('plugin:ready', VERSION);
 
         function addMenu() {
             var list = $('.menu .menu__list').eq(0);
