@@ -1,20 +1,18 @@
 /**
- * Lampa Adult v0.6.94b
- * - Умный prefetch: (page + 1 <= total_pages) + последние 2-3 карточки + жёсткий isPrefetching.
- * - Единый normalizeCacheKey(url) для кэша и пагинации.
- * - Ранний отсев хабов в parseCards + дедупликация по slug для Lenporno.
- * - Negative cache (failedVideoCache, TTL 120s) для видео.
+ * Lampa Adult v0.6.96b
+ * - Раздельные правила Lenporno (приоритет /video/, вынос хабов в группы) и Tizam (бан /porn, быстрый fail-fast на видео).
+ * - Санитайзер заголовков: без времени, качества и %, просмотры в отдельном поле views.
+ * - Умный prefetch с isPrefetching, normalizeCacheKey, slug-дедупликация, failedVideoCache (120s).
  * - Приоритет потоков: mp4 480p/720p -> m3u8 -> 1080p+; прямой старт для Telegram.
- * - Исключение /porn из групп Tizam.
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.94b';
+    var VERSION = '0.6.96b';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
     var TELEGRAM_MANIFEST_URL = '';
-    var READY_KEY = 'plugin_lampa_adult_v0694b_ready';
+    var READY_KEY = 'plugin_lampa_adult_v0696b_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
@@ -25,14 +23,15 @@
     var VIDEO_TIMEOUT = 4200;
     var TIZAM_DIRECT_TIMEOUT = 8500;
     var MAX_ITEMS = 72;
+    var MAX_GROUPS = 140;
     var MAX_LOGS = 250;
 
-    var K_SOURCE = 'lampa_adult_v0694b_source';
-    var K_MODE = 'lampa_adult_v0694b_mode';
-    var K_MIRROR = 'lampa_adult_v0694b_mirror_';
-    var K_LAST_MODE = 'lampa_adult_v0694b_last_mode_';
-    var K_WATCHED = 'lampa_adult_v0694b_watched';
-    var K_LOGS = 'lampa_adult_v0694b_logs';
+    var K_SOURCE = 'lampa_adult_v0696b_source';
+    var K_MODE = 'lampa_adult_v0696b_mode';
+    var K_MIRROR = 'lampa_adult_v0696b_mirror_';
+    var K_LAST_MODE = 'lampa_adult_v0696b_last_mode_';
+    var K_WATCHED = 'lampa_adult_v0696b_watched';
+    var K_LOGS = 'lampa_adult_v0696b_logs';
 
     var PROXIES = {
         codetabs: function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); },
@@ -280,13 +279,15 @@
         opts = opts || {};
         var isVid = !!opts.forVideo;
         var urls = [url];
-        try {
-            var p = new URL(url);
-            mirrorsOrder(src).slice(0, isVid ? 2 : 3).forEach(function (m) {
-                var mo = m.replace(/\/+$/, '');
-                if (mo !== p.origin) urls.push(mo + p.pathname + p.search);
-            });
-        } catch (e) {}
+        if (!(isVid && src.id === 'tizam')) {
+            try {
+                var p = new URL(url);
+                mirrorsOrder(src).slice(0, isVid ? 2 : 3).forEach(function (m) {
+                    var mo = m.replace(/\/+$/, '');
+                    if (mo !== p.origin) urls.push(mo + p.pathname + p.search);
+                });
+            } catch (e) {}
+        }
 
         var modes = modesOrder(src, isVid).slice(0, isVid ? 2 : 4);
         var errs = [];
@@ -304,11 +305,16 @@
                     var prob = bodyProblem(body);
                     if (prob) {
                         errs.push(m + ':' + prob);
+                        if (isVid && src.id === 'tizam' && /Cloudflare\/CAPTCHA|HTTP 404/i.test(prob)) return nextUrl();
                         if (isVid && prob === 'Cloudflare/CAPTCHA') return nextUrl();
                         return nextMode();
                     }
                     ok(body, m, u);
-                }, function (e) { errs.push(m + ':' + e); nextMode(); });
+                }, function (e) {
+                    errs.push(m + ':' + e);
+                    if (isVid && src.id === 'tizam' && /HTTP 404/i.test(String(e))) return nextUrl();
+                    nextMode();
+                });
             }
             nextMode();
         }
@@ -343,8 +349,9 @@
                 var sec = parseInt(it.duration || 0, 10);
                 items.push({
                     id: 'tg:' + (it.id || idx), page: stream, url: stream, streamUrl: stream,
-                    title: it.title || 'Видео Telegram', poster: it.poster_url || it.poster || '',
+                    title: cleanTitle(it.title || 'Видео Telegram'), poster: it.poster_url || it.poster || '',
                     duration: sec ? (Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2)) : '',
+                    views: it.views ? String(it.views) : '',
                     quality: it.quality || '', source: 'telegram', sourceName: 'Telegram'
                 });
             });
@@ -357,43 +364,102 @@
 
     /* ---------------------------- PARSERS ---------------------------- */
 
+    var HUB_PATH_RE = /\/(?:category|categories|cat|genre|genres|tag|tags|model|models|pornstars|channel|channels|collections?)(?:\/|$|[?#])/i;
+    var DENY_PATH_RE = /^\/(?:login|register|signup|premium|vip|about|contact|contacts|privacy|terms|dmca|faq|help|support|random|search|page|rss|sitemap)(?:\/|$)/i;
+
+    function cleanTitle(raw) {
+        var t = textClean(raw);
+        if (!t) return '';
+        t = t
+            .replace(/\b\d{1,3}:\d{2}(?::\d{2})?\b/g, ' ')
+            .replace(/\b\d{1,3}(?:[.,]\d+)?\s*%/g, ' ')
+            .replace(/\b(?:4K|2160p|1440p|1080p|720p|480p|360p|HD|FHD|UHD|60fps)\b/gi, ' ')
+            .replace(/\b\d+(?:[.,]\d+)?\s*(?:k|m|тыс\.?|млн\.?)\s*(?:просмотров|просмотра|просмотр|views?)?/gi, ' ')
+            .replace(/\s*[|•·—–]+\s*/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return t.replace(/^[|•·—–\s]+|[|•·—–\s]+$/g, '').trim();
+    }
+
+    function extractViews(raw) {
+        var t = textClean(raw);
+        var m = t.match(/\b(\d+(?:[.,]\d+)?\s*(?:k|m|тыс\.?|млн\.?))\b/i);
+        if (m) return m[1].replace(/\s+/g, '').replace(/тыс\.?/i, 'K').replace(/млн\.?/i, 'M');
+        return '';
+    }
+
+    function isGroupUrl(path, src) {
+        if (!path || path === '/' || DENY_PATH_RE.test(path)) return false;
+        if (src.id === 'tizam') {
+            if (/^\/porn(?:\/|$)/i.test(path)) return false;
+            var tParts = path.split('/').filter(Boolean);
+            return tParts[0] === 'categories' && tParts.length === 2;
+        }
+        if (/^\/categories\/?$/i.test(path)) return false;
+        if (/\/(?:new-update|most-popular|the-best|full-hd|popular|best|top|newest)(?:\/|$)/i.test(path)) return true;
+        if (HUB_PATH_RE.test(path)) {
+            var parts = path.split('/').filter(Boolean);
+            return parts.length <= 2;
+        }
+        return false;
+    }
+
     function isVideoUrl(href, src) {
-        if (/\/(category|tag|model|pornstars)\//i.test(String(href || ''))) return false;
-        var u = resolveUrl(href, (src.mirrors[0] || 'https://example.com') + '/');
+        var raw = String(href || '');
+        if (!raw || raw === '#' || /^(javascript:|mailto:|tel:)/i.test(raw)) return false;
+        if (HUB_PATH_RE.test(raw)) return false;
+        var u = resolveUrl(raw, (src.mirrors[0] || 'https://example.com') + '/');
         if (!u) return false;
         var path = new URL(u).pathname;
+        if (DENY_PATH_RE.test(path)) return false;
         if (src.id === 'tizam') {
-            if (/^\/categories\/[^/]+\/[^/]+/i.test(path)) return true;
             if (/^\/porn(?:\/|$)/i.test(path)) return false;
+            if (/^\/categories\/[^/]+\/[^/]+/i.test(path)) return true;
             return /\.(?:html?|php)$/i.test(path) || /\/(?:video|watch|view)\/[^/]{3,}/i.test(path);
         }
-        if (/^\/(?:new-update|most-popular|the-best|full-hd|categories|category|tags|tag|search|page|login|about|contact)(?:\/|$)/i.test(path)) return false;
+        if (/^\/video\/[^/]+/i.test(path)) return true;
+        if (/^\/(?:new-update|most-popular|the-best|full-hd|categories|category|tags|tag|search|page|pornstars|channels)(?:\/|$)/i.test(path)) return false;
         var parts = path.split('/').filter(Boolean);
-        return parts.length >= 1 && parts[parts.length - 1].length > 5;
+        var last = parts[parts.length - 1] || '';
+        return parts.length >= 1 && last.length > 5 && !/^\d+$/.test(last);
+    }
+
+    function mergeCategories(srcId, incoming) {
+        var prev = (catCache[srcId] && catCache[srcId].items) || [];
+        var map = Object.create(null);
+        var merged = [];
+        function add(g) {
+            if (!g || !g.url || !g.title) return;
+            var k = normalizeCacheKey(g.url).toLowerCase();
+            if (!k || map[k]) return;
+            if (srcId === 'tizam' && /\/porn(?:$|[/?#])/i.test(k)) return;
+            map[k] = true;
+            merged.push({ id: k, title: g.title, url: k });
+        }
+        prev.forEach(add);
+        (incoming || []).forEach(add);
+        catCache[srcId] = { time: Date.now(), items: merged.slice(0, MAX_GROUPS) };
     }
 
     function parseCategories(html, src, base) {
         if (typeof DOMParser === 'undefined') return [];
         var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
-        var links = doc.querySelectorAll('nav a[href], header a[href], .menu a[href], .categories a[href], .sidebar a[href]');
-        if (!links.length) links = doc.querySelectorAll('a[href]');
+        var links = doc.querySelectorAll('a[href]');
         var out = [], seen = Object.create(null);
-        var deny = /^\/(?:login|register|premium|about|contact|privacy|terms|search|page|random)(?:\/|$)/i;
-        var allow = /\/(?:category|categories|cat|genre|tag|channel|porn|new-update|most-popular|the-best|full-hd|popular|best|top)(?:\/|$)/i;
 
-        for (var i = 0; i < links.length && out.length < 36; i++) {
+        for (var i = 0; i < links.length && out.length < MAX_GROUPS; i++) {
             var a = links[i];
-            var title = textClean(a.textContent || a.getAttribute('title') || '');
-            if (!title || title.length < 2 || title.length > 34 || /^\d+$/.test(title)) continue;
+            var title = cleanTitle(a.textContent || a.getAttribute('title') || a.getAttribute('aria-label') || '');
+            if (!title || title.length < 2 || title.length > 38 || /^\d+$/.test(title)) continue;
+            if (/вход|регистрац|поиск|контакт|главная|home|login|sign/i.test(title)) continue;
             var u = normalizeCacheKey(a.getAttribute('href'), base + '/');
             if (!u || !isSameOrMirror(u, base + '/', src)) continue;
             var path = new URL(u).pathname;
-            var parts = path.split('/').filter(Boolean);
-            if (path === '/' || /^\/categories\/?$/i.test(path) || deny.test(path) || !allow.test(path)) continue;
-            if (src.id === 'tizam' && (/^\/porn(?:\/|$)/i.test(path) || (parts[0] === 'categories' && parts.length > 2))) continue;
-            if (seen[u]) continue;
-            seen[u] = true;
-            out.push({ id: u, title: title, url: u });
+            if (!isGroupUrl(path, src)) continue;
+            var k = u.toLowerCase();
+            if (seen[k]) continue;
+            seen[k] = true;
+            out.push({ id: k, title: title, url: u });
         }
         return out;
     }
@@ -410,29 +476,49 @@
         return bg && bg[2] && !/data:image/i.test(bg[2]) ? bg[2] : '';
     }
 
-    function parseCards(html, src, base) {
-        if (typeof DOMParser === 'undefined') return [];
+    function parseCardsAndGroups(html, src, base) {
+        if (typeof DOMParser === 'undefined') return { items: [], groups: [] };
         var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
         var scope = doc.querySelector('main, #dle-content, .content, body') || doc;
         var anchors = scope.querySelectorAll('a[href]');
         var items = [], seen = Object.create(null);
+        var groups = parseCategories(html, src, base);
 
         for (var i = 0; i < anchors.length && items.length < MAX_ITEMS; i++) {
             var a = anchors[i];
             var href = a.getAttribute('href') || '';
-            if (/\/(category|tag|model|pornstars)\//i.test(href)) continue;
-            if (!isVideoUrl(href, src)) continue;
+            var resolved = resolveUrl(href, base + '/');
+            if (!resolved || !isSameOrMirror(resolved, base + '/', src)) continue;
+            var path = new URL(resolved).pathname;
             var root = (a.closest && a.closest('.thumb-block,.thumb,.video-item,.video-card,.shortstory,.item')) || a.parentElement || a;
             var posterRaw = pickPoster(a) || pickPoster(root);
-            var title = textClean(a.getAttribute('title') || (root.querySelector && (root.querySelector('.title,.video-title,.thumb-under a') || {}).textContent) || a.textContent || '');
+            var titleNode = root.querySelector && root.querySelector('.title,.video-title,.thumb-under a,h2,h3');
+            var rawTitle = (titleNode && titleNode.textContent) || a.getAttribute('data-title') || a.getAttribute('title') || a.textContent || '';
+            var title = cleanTitle(rawTitle);
+
+            if (isGroupUrl(path, src)) {
+                if (title && title.length >= 2 && title.length <= 38) {
+                    groups.push({ id: resolved, title: title, url: normalizeCacheKey(resolved) });
+                }
+                continue;
+            }
+
+            if (!isVideoUrl(href, src)) continue;
+            if (!posterRaw && src.id === 'lenporno') {
+                if (title && title.length >= 2 && title.length <= 38) {
+                    groups.push({ id: resolved, title: title, url: normalizeCacheKey(resolved) });
+                }
+                continue;
+            }
             if (!posterRaw && !title) continue;
-            var page = resolveUrl(href, base + '/');
-            if (!page) continue;
+
+            var rootTxt = root.textContent || '';
             var item = {
-                id: page, page: page, url: page, title: title || 'Видео',
+                id: resolved, page: resolved, url: resolved, title: title || 'Видео',
                 poster: posterRaw ? resolveUrl(posterRaw, base + '/') : '',
-                duration: ((root.textContent || '').match(/\b(\d{1,3}:\d{2}(?::\d{2})?)\b/) || [])[1] || '',
-                quality: (((root.textContent || '') + ' ' + posterRaw).match(/\b(4K|2160p|1080p|720p|480p)\b/i) || [])[1] || '',
+                duration: (rootTxt.match(/\b(\d{1,3}:\d{2}(?::\d{2})?)\b/) || [])[1] || '',
+                views: extractViews(rootTxt),
+                quality: (((rootTxt) + ' ' + posterRaw).match(/\b(4K|2160p|1080p|720p|480p)\b/i) || [])[1] || '',
                 source: src.id, sourceName: src.name
             };
             var dKey = dedupeKey(item, src);
@@ -440,7 +526,7 @@
             seen[dKey] = true;
             items.push(item);
         }
-        return items;
+        return { items: items, groups: groups };
     }
 
     function nextPageUrl(html, curUrl, src) {
@@ -502,7 +588,10 @@
 
         function finish(body, mode, usedUrl) {
             var base = usedUrl || sectionUrl || mirrorsOrder(src)[0];
-            var items = parseCards(body, src, base);
+            var parsed = parseCardsAndGroups(body, src, base);
+            var items = parsed.items;
+            if (parsed.groups && parsed.groups.length) mergeCategories(src.id, parsed.groups);
+
             if (!items.length) {
                 addLog('sec:empty', base);
                 return fail('В разделе нет карточек');
@@ -510,11 +599,6 @@
             var origin = base; try { origin = new URL(base).origin; } catch (e) {}
             sSet(K_MIRROR + src.id, origin);
             sSet(K_LAST_MODE + src.id, mode);
-
-            if (!sectionUrl) {
-                var cats = parseCategories(body, src, origin);
-                if (cats.length) catCache[src.id] = { time: Date.now(), items: cats };
-            }
 
             var seen = Object.create(null), firstSeen = Object.create(null);
             items.forEach(function (it) { var k = dedupeKey(it, src); if (k) seen[k] = firstSeen[k] = true; });
@@ -528,7 +612,7 @@
                 loading: false, isPrefetching: false, prefetch: null, waiting: []
             };
             if (!opts.noCache) cache[key] = { time: Date.now(), items: items, base: origin, mode: mode };
-            addLog('sec:ok', src.id + ' ' + items.length + ' next=' + (firstNext || 'none'));
+            addLog('sec:ok', src.id + ' ' + items.length + ' grp=' + ((catCache[src.id] && catCache[src.id].items.length) || 0));
             ok(items, origin, mode);
         }
 
@@ -559,7 +643,9 @@
 
         reqPage(target, src, {}, function (body, mode, usedUrl) {
             var base = usedUrl || target;
-            var unique = parseCards(body, src, base).filter(function (it) {
+            var parsed = parseCardsAndGroups(body, src, base);
+            if (parsed.groups && parsed.groups.length) mergeCategories(src.id, parsed.groups);
+            var unique = parsed.items.filter(function (it) {
                 var k = dedupeKey(it, src);
                 if (!k || st.seen[k]) return false;
                 st.seen[k] = true;
@@ -603,7 +689,9 @@
         reqPage(target, src, {}, function (body, mode, usedUrl) {
             st.loading = false;
             var base = usedUrl || target;
-            var unique = parseCards(body, src, base).filter(function (it) {
+            var parsed = parseCardsAndGroups(body, src, base);
+            if (parsed.groups && parsed.groups.length) mergeCategories(src.id, parsed.groups);
+            var unique = parsed.items.filter(function (it) {
                 var k = dedupeKey(it, src);
                 if (!k || st.seen[k]) return false;
                 st.seen[k] = true;
@@ -714,8 +802,9 @@
             this.$item = $(Lampa.Template.js('lampa_adult_card'));
             this.item = this.$item[0];
             this.img = this.$item.find('.card__img')[0];
-            this.$item.find('.card__title').text(data.title || 'Видео');
+            this.$item.find('.card__title').text(cleanTitle(data.title) || 'Видео');
             this.$item.find('.adult-card__meta').text(data.sourceName || '');
+            if (data.views) this.$item.find('.adult-card__views').text(data.views).show();
             if (data.quality) this.$item.find('.adult-card__quality').text(data.quality).show();
             if (data.duration) this.$item.find('.adult-card__duration').text(data.duration).show();
             if (isWatched(data)) this.$item.find('.adult-card__watched').show();
@@ -745,7 +834,7 @@
             restoreFocus();
             if (!stream || !stream.url) return Lampa.Noty.show('Ссылка на видео не найдена');
             markWatched(el);
-            Lampa.Player.play({ title: el.title, url: stream.url });
+            Lampa.Player.play({ title: cleanTitle(el.title) || 'Видео', url: stream.url });
         });
     }
 
@@ -932,9 +1021,9 @@
     /* ---------------------------- INIT ---------------------------- */
 
     function injectCss() {
-        if (document.getElementById('lampa-adult-v0694b-css')) return;
+        if (document.getElementById('lampa-adult-v0696b-css')) return;
         var st = document.createElement('style');
-        st.id = 'lampa-adult-v0694b-css';
+        st.id = 'lampa-adult-v0696b-css';
         st.textContent = ''
             + '@keyframes adultShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}'
             + '.category-full.lampa-adult-grid{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(14em,1fr))!important;gap:.9em!important;padding:1em!important;}'
@@ -944,10 +1033,11 @@
             + '.adult-card .card__img{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;object-fit:cover!important;filter:blur(14px) saturate(.75);transform:scale(1.08);opacity:0;transition:filter .36s ease,opacity .36s ease,transform .36s ease;}'
             + '.adult-card .card__img.is-loaded{filter:none;transform:none;opacity:1;}'
             + '.adult-card .card__title{margin-top:.4em!important;font-size:.82em!important;line-height:1.25!important;max-height:2.5em!important;overflow:hidden!important;}'
-            + '.adult-card__meta,.adult-card__quality,.adult-card__watched,.adult-card__duration{position:absolute;z-index:2;padding:.12em .45em;border-radius:.3em;font-size:.62em;}'
+            + '.adult-card__meta,.adult-card__views,.adult-card__quality,.adult-card__watched,.adult-card__duration{position:absolute;z-index:2;padding:.12em .45em;border-radius:.3em;font-size:.62em;}'
             + '.adult-card__meta{left:.4em;top:.4em;background:rgba(0,0,0,.72);color:#fff;}'
+            + '.adult-card__views{display:none;left:.4em;bottom:.4em;background:rgba(0,0,0,.78);color:#d7e0ea;}'
             + '.adult-card__quality{display:none;right:.4em;top:.4em;background:#48b879;color:#08140d;font-weight:700;}'
-            + '.adult-card__watched{display:none;left:.4em;bottom:.4em;background:rgba(0,0,0,.8);color:#48b879;font-weight:700;}'
+            + '.adult-card__watched{display:none;left:.4em;bottom:2.1em;background:rgba(0,0,0,.8);color:#48b879;font-weight:700;}'
             + '.adult-card__duration{right:.4em;bottom:.4em;background:rgba(0,0,0,.8);color:#fff;}'
             + '.adult-card.focus{transform:scale(1.04)!important;box-shadow:0 0 0 3px #fff,0 8px 24px rgba(72,184,121,.5)!important;border-radius:.55em!important;}'
             + '.lampa-adult-state{grid-column:1/-1;padding:2.5em 1em;text-align:center;color:#fff;}'
@@ -964,7 +1054,7 @@
             '<div class="card selector layer--visible layer--render adult-card">' +
                 '<div class="card__view">' +
                     '<img class="card__img" decoding="async">' +
-                    '<div class="adult-card__meta"></div><div class="adult-card__quality"></div>' +
+                    '<div class="adult-card__meta"></div><div class="adult-card__views"></div><div class="adult-card__quality"></div>' +
                     '<div class="adult-card__watched">✓</div><div class="adult-card__duration"></div>' +
                 '</div><div class="card__title"></div>' +
             '</div>'
