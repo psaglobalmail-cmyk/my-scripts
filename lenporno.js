@@ -1,17 +1,18 @@
 /**
- * Lampa Adult v0.6.7
+ * Lampa Adult v0.6.9
  *
- * v0.6.7 — встроенный логгер событий InteractionCategory / сети / плеера
- * + пункт меню «Логи» после «Очистить кэш и маршруты» (просмотр,
- * копирование в буфер обмена, очистка).
+ * v0.6.9 — сохранены правки зеркал Lenporno (fallback по хостам при падении nextUrl),
+ * строгая проверка nextUrl по списку зеркал источника,
+ * ускоренный Telegram-каталог (поддержка прямого JSON-манифеста или Worker /api/videos).
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.7';
+    var VERSION = '0.6.9';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
-    var READY_KEY = 'plugin_lampa_adult_v067_ready';
+    var TELEGRAM_MANIFEST_URL = ''; // опционально: прямой JSON-файл со списком видео группы
+    var READY_KEY = 'plugin_lampa_adult_v069_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
@@ -25,12 +26,12 @@
     var MAX_DIAG_ATTEMPTS = 12;
     var MAX_DIAG_LOGS = 300;
 
-    var STORAGE_SOURCE = 'lampa_adult_v067_source';
-    var STORAGE_MODE = 'lampa_adult_v067_network_mode';
-    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v067_active_mirror_';
-    var STORAGE_LAST_MODE = 'lampa_adult_v067_last_mode_';
-    var STORAGE_WATCHED = 'lampa_adult_v067_watched';
-    var STORAGE_LOGS = 'lampa_adult_v067_diag_logs';
+    var STORAGE_SOURCE = 'lampa_adult_v069_source';
+    var STORAGE_MODE = 'lampa_adult_v069_network_mode';
+    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v069_active_mirror_';
+    var STORAGE_LAST_MODE = 'lampa_adult_v069_last_mode_';
+    var STORAGE_WATCHED = 'lampa_adult_v069_watched';
+    var STORAGE_LOGS = 'lampa_adult_v069_diag_logs';
 
     var PROXIES = {
         cors: function (url) { return 'https://proxy.cors.dev/' + url; },
@@ -45,7 +46,7 @@
             name: 'Lenporno',
             experimental: false,
             preferProxy: false,
-            mirrors: ['https://my.lenporno.live', 'https://lenporno.live']
+            mirrors: ['https://my.lenporno.live', 'https://lenporno.live', 'https://hu.lenporno.xyz']
         },
         {
             id: 'tizam',
@@ -268,6 +269,20 @@
         return list;
     }
 
+    function isAllowedSourceHost(candidateUrl, currentUrl, source) {
+        try {
+            var cHost = new URL(candidateUrl).hostname.toLowerCase().replace(/^www\./, '');
+            var curHost = new URL(currentUrl).hostname.toLowerCase().replace(/^www\./, '');
+            if (cHost === curHost) return true;
+            var mirrors = (source && source.mirrors) || [];
+            for (var i = 0; i < mirrors.length; i++) {
+                var mHost = new URL(mirrors[i]).hostname.toLowerCase().replace(/^www\./, '');
+                if (cHost === mHost || cHost.indexOf('.' + mHost.split('.').slice(-2).join('.')) !== -1) return true;
+            }
+            return false;
+        } catch (e) { return false; }
+    }
+
     function setWorkingRoute(source, base, mode) {
         storageSet(STORAGE_ACTIVE_MIRROR + source.id, base);
         storageSet(STORAGE_LAST_MODE + source.id, mode);
@@ -354,12 +369,15 @@
 
     function requestTelegramCatalog(source, onSuccess, onError, options) {
         options = options || {};
+        var manifest = String(TELEGRAM_MANIFEST_URL || '').trim();
+        var useManifest = /^https?:\/\//i.test(manifest);
         var base = String(TELEGRAM_WORKER_URL || '').replace(/\/+$/, '');
-        if (!/^https:\/\//i.test(base) || /YOUR-WORKER|PASTE_YOUR_API_KEY/i.test(base + TELEGRAM_API_KEY)) {
-            pushDiagLog('tg:err', 'worker not configured');
-            return onError('Не настроен Cloudflare Worker.');
+        if (!useManifest && (!/^https:\/\//i.test(base) || /YOUR-WORKER|PASTE_YOUR_API_KEY/i.test(base + TELEGRAM_API_KEY))) {
+            pushDiagLog('tg:err', 'manifest/worker not configured');
+            return onError('Не задан TELEGRAM_MANIFEST_URL или Cloudflare Worker.');
         }
-        pushDiagLog('tg:req', base + '/api/videos');
+        var endpoint = useManifest ? manifest : (base + '/api/videos');
+        pushDiagLog('tg:req', endpoint);
         var xhr = new XMLHttpRequest();
         var finished = false;
         function fail(msg) {
@@ -369,24 +387,27 @@
                 onError('Telegram: ' + msg);
             }
         }
-        xhr.open('GET', base + '/api/videos', true);
+        xhr.open('GET', endpoint, true);
         xhr.timeout = options.timeout || REQUEST_TIMEOUT;
-        xhr.setRequestHeader('Authorization', 'Bearer ' + TELEGRAM_API_KEY);
+        if (!useManifest && TELEGRAM_API_KEY) xhr.setRequestHeader('Authorization', 'Bearer ' + TELEGRAM_API_KEY);
         xhr.onload = function () {
             if (finished) return;
             var data;
             try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { return fail('некорректный JSON'); }
-            if (xhr.status < 200 || xhr.status >= 300 || !data.ok) return fail('HTTP ' + xhr.status);
-            var items = (data.items || []).map(function (item) {
+            if (xhr.status < 200 || xhr.status >= 300) return fail('HTTP ' + xhr.status);
+            var rawList = Array.isArray(data) ? data : (data.items || []);
+            var items = rawList.map(function (item, idx) {
+                var stream = item.stream_url || item.url || '';
                 return {
-                    id: 'telegram:' + item.id, page: item.stream_url, url: item.stream_url, streamUrl: item.stream_url,
-                    title: item.title || 'Видео из Telegram', poster: item.poster_url || '', img: item.poster_url || '',
-                    duration: formatSeconds(item.duration), quality: item.quality || '', source: 'telegram', sourceName: 'Telegram'
+                    id: 'telegram:' + (item.id || idx), page: stream, url: stream, streamUrl: stream,
+                    title: item.title || 'Видео из Telegram', poster: item.poster_url || item.poster || '',
+                    img: item.poster_url || item.poster || '', duration: formatSeconds(item.duration),
+                    quality: item.quality || '', source: 'telegram', sourceName: 'Telegram'
                 };
             }).filter(function (i) { return !!i.page; });
             finished = true;
             pushDiagLog('tg:ok', items.length + ' items');
-            onSuccess(items, base, 'Cloudflare Worker', ['Telegram: ' + items.length]);
+            onSuccess(items, endpoint, useManifest ? 'JSON Manifest' : 'Cloudflare Worker', ['Telegram: ' + items.length]);
         };
         xhr.onerror = function () { fail('ошибка соединения'); };
         xhr.ontimeout = function () { fail('тайм-аут'); };
@@ -516,25 +537,60 @@
         runGeneralPlan();
     }
 
+    function buildMirrorFallbackUrls(url, source) {
+        var urls = [url];
+        if (!source || !source.mirrors || !source.mirrors.length) return urls;
+        try {
+            var parsed = new URL(url);
+            var currentOrigin = parsed.origin;
+            getMirrorsInOrder(source).forEach(function (mirror) {
+                var mOrigin = mirror.replace(/\/+$/, '');
+                if (mOrigin && mOrigin !== currentOrigin) {
+                    urls.push(mOrigin + parsed.pathname + parsed.search);
+                }
+            });
+        } catch (e) {}
+        return urls;
+    }
+
     function requestPageText(url, source, onSuccess, onError, options) {
         options = options || {};
+        var candidateUrls = buildMirrorFallbackUrls(url, source);
         var modes = getModes(source);
         var errors = [];
-        var i = 0;
-        function next() {
-            if (i >= modes.length) {
+        var uIdx = 0;
+
+        function tryNextUrl() {
+            if (uIdx >= candidateUrls.length) {
                 pushDiagLog('page:fail', url + ' -> ' + errors.join(' | '));
                 return onError(errors.join(' | ') || 'нет ответа');
             }
-            var mode = modes[i++];
-            var timeout = (source && source.id === 'tizam' && mode === 'direct') ? TIZAM_DIRECT_TIMEOUT : (options.timeout || REQUEST_TIMEOUT);
-            requestSingle(url, mode, function (body) {
-                var problem = classifyBody(body);
-                if (problem) { errors.push(mode + ': ' + problem); return next(); }
-                onSuccess(body, mode);
-            }, function (err) { errors.push(mode + ': ' + err); next(); }, timeout);
+            var targetUrl = candidateUrls[uIdx++];
+            var mIdx = 0;
+            if (targetUrl !== url) pushDiagLog('page:mirror', url + ' -> ' + targetUrl);
+
+            function nextMode() {
+                if (mIdx >= modes.length) return tryNextUrl();
+                var mode = modes[mIdx++];
+                var timeout = (source && source.id === 'tizam' && mode === 'direct') ? TIZAM_DIRECT_TIMEOUT : (options.timeout || REQUEST_TIMEOUT);
+                requestSingle(targetUrl, mode, function (body) {
+                    var problem = classifyBody(body);
+                    if (problem) {
+                        errors.push(new URL(targetUrl).hostname + ':' + mode + '=' + problem);
+                        return nextMode();
+                    }
+                    onSuccess(body, mode, targetUrl);
+                }, function (err) {
+                    var host = targetUrl;
+                    try { host = new URL(targetUrl).hostname; } catch (e) {}
+                    errors.push(host + ':' + mode + '=' + err);
+                    nextMode();
+                }, timeout);
+            }
+            nextMode();
         }
-        next();
+
+        tryNextUrl();
     }
 
     /* ------------------------------- PARSERS ------------------------------- */
@@ -792,10 +848,7 @@
             if (!isNext) continue;
             var candidate = resolveUrl(href, currentUrl);
             if (!candidate || normalizeRequestUrl(candidate) === normalizeRequestUrl(currentUrl)) continue;
-            try {
-                var c = new URL(candidate), cur = new URL(currentUrl);
-                if (c.hostname.toLowerCase().replace(/^www\./, '') !== cur.hostname.toLowerCase().replace(/^www\./, '')) continue;
-            } catch (e) {}
+            if (!isAllowedSourceHost(candidate, currentUrl, source)) continue;
             return candidate;
         }
 
@@ -807,7 +860,8 @@
             if (m) currentNumber = parseInt(m[1], 10);
             for (var j = 0; j < pageLinks.length; j++) {
                 if (parseInt(htmlText(pageLinks[j].textContent || ''), 10) === currentNumber + 1) {
-                    return resolveUrl(pageLinks[j].getAttribute('href'), currentUrl);
+                    var candidatePager = resolveUrl(pageLinks[j].getAttribute('href'), currentUrl);
+                    if (isAllowedSourceHost(candidatePager, currentUrl, source)) return candidatePager;
                 }
             }
         }
@@ -872,14 +926,15 @@
         var targetUrl = state.nextUrl;
         state.loading = true;
         pushDiagLog('prefetch:start', source.id + ' ' + targetUrl);
-        requestPageText(targetUrl, source, function (body, mode) {
+        requestPageText(targetUrl, source, function (body, mode, usedUrl) {
             state.loading = false;
             if (state.nextUrl !== targetUrl) return;
-            var items = parseCards(body, source, targetUrl);
+            var baseUrl = usedUrl || targetUrl;
+            var items = parseCards(body, source, baseUrl);
             var unique = items.filter(function (item) { return addCardSeen(state.seen, item, source); });
-            var nextUrl = pageUrlFromHtml(body, targetUrl, source);
-            if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(targetUrl)) nextUrl = '';
-            state.prefetch = { url: targetUrl, items: unique, nextUrl: nextUrl, mode: mode };
+            var nextUrl = pageUrlFromHtml(body, baseUrl, source);
+            if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(baseUrl)) nextUrl = '';
+            state.prefetch = { url: baseUrl, items: unique, nextUrl: nextUrl, mode: mode };
             pushDiagLog('prefetch:ok', source.id + ' unique=' + unique.length + ' next=' + (nextUrl || 'none'));
         }, function (err) {
             state.loading = false;
@@ -913,13 +968,14 @@
 
         var url = state.nextUrl;
         state.loading = true;
-        requestPageText(url, source, function (body, mode) {
+        requestPageText(url, source, function (body, mode, usedUrl) {
             state.loading = false;
-            var items = parseCards(body, source, url);
+            var baseUrl = usedUrl || url;
+            var items = parseCards(body, source, baseUrl);
             var unique = items.filter(function (item) { return addCardSeen(state.seen, item, source); });
-            var nextUrl = pageUrlFromHtml(body, url, source);
-            if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(url)) nextUrl = '';
-            state.currentUrl = url;
+            var nextUrl = pageUrlFromHtml(body, baseUrl, source);
+            if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(baseUrl)) nextUrl = '';
+            state.currentUrl = baseUrl;
             state.nextUrl = nextUrl;
             state.page = pageNumber;
             state.mode = mode;
@@ -1168,8 +1224,7 @@
             { title: '📋 Скопировать все логи (' + entries.length + ')', action: 'copy' },
             { title: '🗑 Очистить логи', action: 'clear' }
         ];
-        var tail = entries.slice(-25).reverse();
-        tail.forEach(function (entry) {
+        entries.slice(-25).reverse().forEach(function (entry) {
             items.push({
                 title: entry.ts + ' · ' + entry.tag,
                 subtitle: entry.data,
@@ -1221,7 +1276,7 @@
         showSelect('Lampa Adult · источник', SOURCES.map(function (source) {
             return {
                 title: source.name,
-                subtitle: source.id === 'telegram' ? 'Cloudflare Worker' : 'Зеркало: ' + (getMirrorsInOrder(source)[0] || '—'),
+                subtitle: source.id === 'telegram' ? (TELEGRAM_MANIFEST_URL ? 'JSON Manifest' : 'Cloudflare Worker') : 'Зеркало: ' + (getMirrorsInOrder(source)[0] || '—'),
                 selected: source.id === current.id,
                 source: source.id
             };
@@ -1286,7 +1341,7 @@
     /* -------------------------------- STYLES -------------------------------- */
 
     function injectStyles() {
-        if (document.getElementById('lampa-adult-v067-css')) return;
+        if (document.getElementById('lampa-adult-v069-css')) return;
         var css = ''
             + '.category-full.lampa-adult-grid{display:grid !important;grid-template-columns:repeat(auto-fill,minmax(14em,1fr)) !important;gap:.8em !important;padding:1em env(safe-area-inset-right,1em) 1em env(safe-area-inset-left,1em) !important;align-items:start !important;}'
             + '.lampa-adult-grid .adult-card{width:100% !important;max-width:100% !important;margin:0 !important;flex:none !important;position:relative !important;transition:transform .14s ease,box-shadow .14s ease !important;}'
@@ -1308,7 +1363,7 @@
             + '.lampa-adult-btn{padding:.65em 1.2em;border-radius:.4em;background:rgba(255,255,255,.14);cursor:pointer;}'
             + '.lampa-adult-btn.focus{background:#48b879;color:#0b140e;font-weight:700;outline:none;}';
         var style = document.createElement('style');
-        style.id = 'lampa-adult-v067-css';
+        style.id = 'lampa-adult-v069-css';
         style.textContent = css;
         document.head.appendChild(style);
     }
