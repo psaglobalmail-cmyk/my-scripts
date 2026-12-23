@@ -1,47 +1,40 @@
 /**
- * Lampa Adult v0.6.4
+ * Lampa Adult v0.6.6
  *
- * v0.6.4 — ТВ-фокус на .adult-card.focus + safe-area сетка auto-fill,
- * error/empty-блок с кнопками под пульт, таймаут 6 с / бюджет 12 с,
- * ограниченный race на 2 маршрута, обрезка scope перед regex,
- * lazy/async картинки и бейдж качества.
+ * v0.6.6 — фоновая предзагрузка следующей страницы (prefetch с 3-й карточки с конца),
+ * защита от дублирующих запросов при быстром скролле, метка «Просмотрено» на карточках,
+ * возврат диагностики с прогресс-баром и очисткой кэша/маршрутов.
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.4';
+    var VERSION = '0.6.6';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
-    var READY_KEY = 'plugin_lampa_adult_v064_ready';
+    var READY_KEY = 'plugin_lampa_adult_v066_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
     var DEBUG = false;
     var CACHE_TTL = 3 * 60 * 1000;
     var REQUEST_TIMEOUT = 6000;
+    var TIZAM_DIRECT_TIMEOUT = 10000;
     var SOURCE_BUDGET_MS = 12000;
     var MAX_ITEMS = 72;
     var MAX_AUTO_SKIP_PAGES = 3;
     var MAX_DIAG_ATTEMPTS = 12;
 
-    var STORAGE_SOURCE = 'lampa_adult_v064_source';
-    var STORAGE_MODE = 'lampa_adult_v064_network_mode';
-    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v064_active_mirror_';
-    var STORAGE_LAST_MODE = 'lampa_adult_v064_last_mode_';
+    var STORAGE_SOURCE = 'lampa_adult_v066_source';
+    var STORAGE_MODE = 'lampa_adult_v066_network_mode';
+    var STORAGE_ACTIVE_MIRROR = 'lampa_adult_v066_active_mirror_';
+    var STORAGE_LAST_MODE = 'lampa_adult_v066_last_mode_';
+    var STORAGE_WATCHED = 'lampa_adult_v066_watched';
 
     var PROXIES = {
-        cors: function (url) {
-            return 'https://proxy.cors.dev/' + url;
-        },
-        codetabs: function (url) {
-            return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(url);
-        },
-        allorigins: function (url) {
-            return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(url);
-        },
-        corsproxy: function (url) {
-            return 'https://corsproxy.io/?' + encodeURIComponent(url);
-        }
+        cors: function (url) { return 'https://proxy.cors.dev/' + url; },
+        codetabs: function (url) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(url); },
+        allorigins: function (url) { return 'https://api.allorigins.win/raw?url=' + encodeURIComponent(url); },
+        corsproxy: function (url) { return 'https://corsproxy.io/?' + encodeURIComponent(url); }
     };
 
     var SOURCES = [
@@ -83,9 +76,7 @@
         try {
             var value = Lampa.Storage.get(key, fallback);
             return value === undefined || value === null ? fallback : value;
-        } catch (e) {
-            return fallback;
-        }
+        } catch (e) { return fallback; }
     }
 
     function storageSet(key, value) {
@@ -125,14 +116,11 @@
         if (!value) return '';
         value = decode(String(value).trim().replace(/^['"]|['"]$/g, ''));
         if (/^(data:|blob:|javascript:)/i.test(value)) return '';
-
         try {
             if (typeof URL !== 'undefined') return new URL(value, baseUrl).href;
         } catch (e) {}
-
         if (/^https?:\/\//i.test(value)) return value;
         if (value.indexOf('//') === 0) return 'https:' + value;
-
         var base = String(baseUrl || '').split('#')[0].split('?')[0];
         if (value.charAt(0) === '/') {
             var host = base.match(/^(https?:\/\/[^/]+)/i);
@@ -160,47 +148,35 @@
     function classifyBody(body) {
         var value = String(body || '');
         if (!value || value.length < 40) return 'короткий ответ (' + value.length + ' симв.)';
-        if (/521 web server is down|error 521/i.test(value)) return 'HTTP 521 (' + value.length + ' симв.)';
-        if (/522 connection timed out/i.test(value)) return 'HTTP 522 (' + value.length + ' симв.)';
-        if (isChallenge(value)) {
-            if (/age.?verif|verify your age/i.test(value)) return 'возрастная проверка';
-            return 'Cloudflare/CAPTCHA';
-        }
+        if (/521 web server is down|error 521/i.test(value)) return 'HTTP 521';
+        if (/522 connection timed out/i.test(value)) return 'HTTP 522';
+        if (isChallenge(value)) return /age.?verif|verify your age/i.test(value) ? 'возрастная проверка' : 'Cloudflare/CAPTCHA';
         if (/upstream_unreachable|service_unavailable|rate_limited|owner_opted_out/i.test(value)) return 'ошибка прокси';
         return '';
     }
 
-    function normalizeMode(mode) {
-        return PROXIES[mode] ? mode : 'direct';
-    }
+    function normalizeMode(mode) { return PROXIES[mode] ? mode : 'direct'; }
 
     function getModes(source) {
         var selected = storageGet(STORAGE_MODE, 'auto');
         if (selected !== 'auto') return [normalizeMode(selected)];
-
         var modes = source && source.preferProxy
             ? ['codetabs', 'allorigins', 'corsproxy', 'cors', 'direct']
             : ['direct', 'codetabs', 'allorigins', 'corsproxy', 'cors'];
-
         var last = storageGet(STORAGE_LAST_MODE + source.id, '');
         if (last && modes.indexOf(last) > 0) {
-            modes = [last].concat(modes.filter(function (mode) { return mode !== last; }));
+            modes = [last].concat(modes.filter(function (m) { return m !== last; }));
         }
         return modes;
     }
 
-    function buildRequestUrl(url, mode) {
-        return PROXIES[mode] ? PROXIES[mode](url) : url;
-    }
+    function buildRequestUrl(url, mode) { return PROXIES[mode] ? PROXIES[mode](url) : url; }
 
     function getMirrorsInOrder(source) {
         var list = (source.mirrors || []).slice();
         var saved = storageGet(STORAGE_ACTIVE_MIRROR + source.id, '');
-        var index = list.indexOf(saved);
-        if (index > 0) {
-            list.splice(index, 1);
-            list.unshift(saved);
-        }
+        var idx = list.indexOf(saved);
+        if (idx > 0) { list.splice(idx, 1); list.unshift(saved); }
         return list;
     }
 
@@ -212,15 +188,35 @@
     function getCache(key) {
         var item = cache[key];
         if (!item) return null;
-        if (Date.now() - item.time > CACHE_TTL) {
-            delete cache[key];
-            return null;
-        }
+        if (Date.now() - item.time > CACHE_TTL) { delete cache[key]; return null; }
         return item.data;
     }
 
-    function setCache(key, data) {
-        cache[key] = { time: Date.now(), data: data };
+    function setCache(key, data) { cache[key] = { time: Date.now(), data: data }; }
+
+    function getWatchedMap() {
+        var map = storageGet(STORAGE_WATCHED, {});
+        return map && typeof map === 'object' ? map : {};
+    }
+
+    function isWatched(item) {
+        if (!item) return false;
+        var key = normalizeCardUrl(item.page || item.url || item.id, getSource(item.source));
+        return !!(key && getWatchedMap()[key]);
+    }
+
+    function markWatched(item) {
+        if (!item) return;
+        var key = normalizeCardUrl(item.page || item.url || item.id, getSource(item.source));
+        if (!key) return;
+        var map = getWatchedMap();
+        map[key] = Date.now();
+        var keys = Object.keys(map);
+        if (keys.length > 300) {
+            keys.sort(function (a, b) { return map[a] - map[b]; });
+            keys.slice(0, keys.length - 300).forEach(function (k) { delete map[k]; });
+        }
+        storageSet(STORAGE_WATCHED, map);
     }
 
     /* ------------------------------ NETWORK ------------------------------ */
@@ -228,24 +224,15 @@
     function formatNetworkError(req, xhr, exception) {
         var status = xhr && xhr.status ? 'HTTP ' + xhr.status : '';
         var detail = '';
-        try {
-            detail = req && req.errorDecode ? req.errorDecode(xhr, exception) : '';
-        } catch (e) {}
+        try { detail = req && req.errorDecode ? req.errorDecode(xhr, exception) : ''; } catch (e) {}
         return [status, detail, exception].filter(Boolean).join(' / ') || 'сетевая ошибка';
     }
 
     function requestSingle(url, mode, onSuccess, onError, timeout) {
-        if (!RequestClass) {
-            onError('Lampa.Reguest / Lampa.Network не найден');
-            return;
-        }
-
+        if (!RequestClass) return onError('Lampa.Reguest / Lampa.Network не найден');
         var req = new RequestClass();
         var method = req.native || req.quiet || req.silent;
-        if (typeof method !== 'function') {
-            onError('В Reguest не найден метод native/quiet/silent');
-            return;
-        }
+        if (typeof method !== 'function') return onError('Метод запроса не найден');
 
         var finished = false;
         function success(data) {
@@ -264,11 +251,8 @@
                 dataType: 'text',
                 timeout: timeout || REQUEST_TIMEOUT
             });
-        } catch (error) {
-            if (!finished) {
-                finished = true;
-                onError(error && error.message ? error.message : String(error));
-            }
+        } catch (err) {
+            if (!finished) { finished = true; onError(err && err.message ? err.message : String(err)); }
         }
     }
 
@@ -284,203 +268,153 @@
         options = options || {};
         var base = String(TELEGRAM_WORKER_URL || '').replace(/\/+$/, '');
         if (!/^https:\/\//i.test(base) || /YOUR-WORKER|PASTE_YOUR_API_KEY/i.test(base + TELEGRAM_API_KEY)) {
-            onError('Не настроен Cloudflare Worker: укажи TELEGRAM_WORKER_URL и TELEGRAM_API_KEY в начале плагина.');
-            return;
+            return onError('Не настроен Cloudflare Worker.');
         }
-
         if (typeof options.onProgress === 'function') {
             options.onProgress({ source: source, base: base, mode: 'Cloudflare Worker', attempt: 1, attemptTotal: 1 });
         }
-
         var xhr = new XMLHttpRequest();
         var finished = false;
-        var timeout = options.timeout || REQUEST_TIMEOUT;
-
-        function fail(message) {
-            if (finished) return;
-            finished = true;
-            onError('Telegram / Cloudflare Worker: ' + message);
-        }
-
+        function fail(msg) { if (!finished) { finished = true; onError('Telegram: ' + msg); } }
         xhr.open('GET', base + '/api/videos', true);
-        xhr.timeout = timeout;
+        xhr.timeout = options.timeout || REQUEST_TIMEOUT;
         xhr.setRequestHeader('Authorization', 'Bearer ' + TELEGRAM_API_KEY);
-        xhr.setRequestHeader('Accept', 'application/json');
-
         xhr.onload = function () {
             if (finished) return;
             var data;
-            try { data = JSON.parse(xhr.responseText || '{}'); }
-            catch (e) { fail('некорректный JSON (HTTP ' + xhr.status + ')'); return; }
-
-            if (xhr.status < 200 || xhr.status >= 300 || !data.ok) {
-                fail((data && data.message) || (data && data.error) || ('HTTP ' + xhr.status));
-                return;
-            }
-
+            try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { return fail('некорректный JSON'); }
+            if (xhr.status < 200 || xhr.status >= 300 || !data.ok) return fail('HTTP ' + xhr.status);
             var items = (data.items || []).map(function (item) {
                 return {
-                    id: 'telegram:' + item.id,
-                    page: item.stream_url,
-                    url: item.stream_url,
-                    streamUrl: item.stream_url,
-                    title: item.title || 'Видео из Telegram',
-                    poster: item.poster_url || '',
-                    img: item.poster_url || '',
-                    duration: formatSeconds(item.duration),
-                    quality: item.quality || '',
-                    source: 'telegram',
-                    sourceName: 'Telegram'
+                    id: 'telegram:' + item.id, page: item.stream_url, url: item.stream_url, streamUrl: item.stream_url,
+                    title: item.title || 'Видео из Telegram', poster: item.poster_url || '', img: item.poster_url || '',
+                    duration: formatSeconds(item.duration), quality: item.quality || '', source: 'telegram', sourceName: 'Telegram'
                 };
-            }).filter(function (item) { return !!item.page; });
-
+            }).filter(function (i) { return !!i.page; });
             finished = true;
-            onSuccess(items, base, 'Cloudflare Worker', ['Telegram: ' + items.length + ' видео']);
+            onSuccess(items, base, 'Cloudflare Worker', ['Telegram: ' + items.length]);
         };
         xhr.onerror = function () { fail('ошибка соединения'); };
-        xhr.ontimeout = function () { fail('тайм-аут запроса'); };
-        xhr.onabort = function () { fail('запрос отменён'); };
-        try { xhr.send(); }
-        catch (e) { fail(e && e.message ? e.message : String(e)); }
+        xhr.ontimeout = function () { fail('тайм-аут'); };
+        xhr.send();
     }
 
     function requestHomepage(source, onSuccess, onError, options) {
         options = options || {};
-        if (source.id === 'telegram') {
-            requestTelegramCatalog(source, onSuccess, onError, options);
-            return;
-        }
+        if (source.id === 'telegram') return requestTelegramCatalog(source, onSuccess, onError, options);
 
         var cacheKey = 'home:' + source.id;
         var cached = options.noCache ? null : getCache(cacheKey);
         if (cached) {
-            var cachedState = catalogPaging[source.id];
-            if (cachedState && cachedState.firstUrl) {
-                cachedState.currentUrl = cachedState.firstUrl;
-                cachedState.nextUrl = cachedState.firstNextUrl || '';
-                cachedState.page = 1;
-                cachedState.stopped = !cachedState.nextUrl;
-                cachedState._skipDepth = 0;
-                cachedState.seen = Object.create(null);
-                Object.keys(cachedState.firstSeen || {}).forEach(function (key) { cachedState.seen[key] = true; });
+            var s = catalogPaging[source.id];
+            if (s && s.firstUrl) {
+                s.currentUrl = s.firstUrl; s.nextUrl = s.firstNextUrl || ''; s.page = 1;
+                s.stopped = !s.nextUrl; s._skipDepth = 0; s.prefetch = null; s.loading = false;
+                s.seen = Object.create(null);
+                Object.keys(s.firstSeen || {}).forEach(function (k) { s.seen[k] = true; });
             }
-            onSuccess(cached.items, cached.base, cached.mode, ['кэш']);
-            return;
+            return onSuccess(cached.items, cached.base, cached.mode, ['кэш']);
         }
 
-        var mirrors = getMirrorsInOrder(source);
-        var modes = getModes(source);
-        var plan = [];
-
-        mirrors.forEach(function (base) {
-            modes.forEach(function (mode) {
-                plan.push({ base: base, mode: mode, url: base.replace(/\/$/, '') + '/' });
-            });
-        });
-
         var attempts = [];
-        var index = 0;
-        var attemptTotal = Math.min(plan.length, MAX_DIAG_ATTEMPTS);
-        var startedAt = Date.now();
         var settled = false;
 
         function finishOk(route, body, cards) {
             if (settled) return;
             settled = true;
             setWorkingRoute(source, route.base, route.mode);
-            cards.forEach(function (item) {
-                item.source = source.id;
-                item.sourceName = source.name;
-            });
+            cards.forEach(function (item) { item.source = source.id; item.sourceName = source.name; });
             rememberInitialPage(source, route.url, body, cards, route.mode, route.base);
             if (!options.noCache) setCache(cacheKey, { items: cards, base: route.base, mode: route.mode });
             attempts.push(route.base + ' [' + route.mode + ']: ' + cards.length + ' карточек');
-            log('homepage ok:', source.id, route.base, route.mode, cards.length);
             onSuccess(cards, route.base, route.mode, attempts);
         }
 
-        function evaluateBody(route, body) {
-            if (settled) return false;
-            var problem = classifyBody(body);
-            if (problem) {
-                attempts.push(route.base + ' [' + route.mode + ']: ' + problem);
-                return false;
+        function runGeneralPlan() {
+            var mirrors = getMirrorsInOrder(source);
+            var modes = getModes(source);
+            var plan = [];
+            mirrors.forEach(function (base) {
+                modes.forEach(function (mode) {
+                    plan.push({ base: base, mode: mode, url: base.replace(/\/$/, '') + '/' });
+                });
+            });
+
+            var index = 0;
+            var attemptTotal = Math.min(plan.length, MAX_DIAG_ATTEMPTS);
+            var startedAt = Date.now();
+
+            function step() {
+                if (settled) return;
+                if (index >= plan.length || index >= MAX_DIAG_ATTEMPTS || Date.now() - startedAt > SOURCE_BUDGET_MS) {
+                    settled = true;
+                    return onError(source.name + ': видео не найдены. ' + (attempts.slice(-6).join(' | ') || 'нет ответа'));
+                }
+                var batch = [];
+                while (batch.length < 2 && index < plan.length && index < MAX_DIAG_ATTEMPTS) {
+                    batch.push({ route: plan[index++], num: index });
+                }
+                var done = 0;
+                batch.forEach(function (entry) {
+                    var route = entry.route;
+                    if (typeof options.onProgress === 'function') {
+                        options.onProgress({ source: source, base: route.base, mode: route.mode, attempt: entry.num, attemptTotal: attemptTotal });
+                    }
+                    requestSingle(route.url, route.mode, function (body) {
+                        if (settled) return;
+                        var problem = classifyBody(body);
+                        if (problem) attempts.push(route.base + ' [' + route.mode + ']: ' + problem);
+                        else {
+                            var cards = parseCards(body, source, route.base);
+                            if (cards.length) return finishOk(route, body, cards);
+                            attempts.push(route.base + ' [' + route.mode + ']: 0 карточек');
+                        }
+                        if (++done === batch.length) step();
+                    }, function (err) {
+                        if (settled) return;
+                        attempts.push(route.base + ' [' + route.mode + ']: ' + err);
+                        if (++done === batch.length) step();
+                    }, options.timeout || REQUEST_TIMEOUT);
+                });
             }
-            var cards = parseCards(body, source, route.base);
-            if (!cards.length) {
-                attempts.push(route.base + ' [' + route.mode + ']: 0 карточек; «' + preview(body, 70) + '»');
-                return false;
-            }
-            finishOk(route, body, cards);
-            return true;
+            step();
         }
 
-        function step() {
-            if (settled) return;
-            if (index >= plan.length || index >= MAX_DIAG_ATTEMPTS || Date.now() - startedAt > SOURCE_BUDGET_MS) {
-                settled = true;
-                onError(source.name + ': видео не найдены. ' + (attempts.slice(-6).join(' | ') || 'нет ответа'));
+        if (source.id === 'tizam' && storageGet(STORAGE_MODE, 'auto') === 'auto') {
+            var topMirror = getMirrorsInOrder(source)[0];
+            if (topMirror) {
+                var directRoute = { base: topMirror, mode: 'direct', url: topMirror.replace(/\/$/, '') + '/' };
+                requestSingle(directRoute.url, 'direct', function (body) {
+                    if (settled) return;
+                    var problem = classifyBody(body);
+                    if (problem) { attempts.push(directRoute.base + ' [direct]: ' + problem); return runGeneralPlan(); }
+                    var cards = parseCards(body, source, topMirror);
+                    if (!cards.length) { attempts.push(directRoute.base + ' [direct]: 0 карточек'); return runGeneralPlan(); }
+                    finishOk(directRoute, body, cards);
+                }, function (err) {
+                    if (!settled) { attempts.push(directRoute.base + ' [direct]: ' + err); runGeneralPlan(); }
+                }, TIZAM_DIRECT_TIMEOUT);
                 return;
             }
-
-            // Гонка максимум на 2 маршрута за шаг (компромисс для слабых ТВ-приставок).
-            var batch = [];
-            while (batch.length < 2 && index < plan.length && index < MAX_DIAG_ATTEMPTS) {
-                batch.push({ route: plan[index++], num: index });
-            }
-
-            var completed = 0;
-            batch.forEach(function (entry) {
-                var route = entry.route;
-                if (typeof options.onProgress === 'function') {
-                    options.onProgress({
-                        source: source,
-                        base: route.base,
-                        mode: route.mode,
-                        attempt: entry.num,
-                        attemptTotal: attemptTotal
-                    });
-                }
-                requestSingle(route.url, route.mode, function (body) {
-                    if (evaluateBody(route, body)) return;
-                    completed++;
-                    if (completed === batch.length) step();
-                }, function (error) {
-                    if (settled) return;
-                    attempts.push(route.base + ' [' + route.mode + ']: ' + error);
-                    completed++;
-                    if (completed === batch.length) step();
-                }, options.timeout || REQUEST_TIMEOUT);
-            });
         }
 
-        step();
+        runGeneralPlan();
     }
 
     function requestPageText(url, source, onSuccess, onError, options) {
         options = options || {};
         var modes = getModes(source);
-        var attempts = [];
-        var index = 0;
-
+        var errors = [];
+        var i = 0;
         function next() {
-            if (index >= modes.length) {
-                onError(attempts.join(' | ') || 'нет ответа');
-                return;
-            }
-            var mode = modes[index++];
+            if (i >= modes.length) return onError(errors.join(' | ') || 'нет ответа');
+            var mode = modes[i++];
+            var timeout = (source && source.id === 'tizam' && mode === 'direct') ? TIZAM_DIRECT_TIMEOUT : (options.timeout || REQUEST_TIMEOUT);
             requestSingle(url, mode, function (body) {
                 var problem = classifyBody(body);
-                if (problem) {
-                    attempts.push(mode + ': ' + problem);
-                    next();
-                    return;
-                }
+                if (problem) { errors.push(mode + ': ' + problem); return next(); }
                 onSuccess(body, mode);
-            }, function (error) {
-                attempts.push(mode + ': ' + error);
-                next();
-            }, options.timeout || REQUEST_TIMEOUT);
+            }, function (err) { errors.push(mode + ': ' + err); next(); }, timeout);
         }
         next();
     }
@@ -510,13 +444,22 @@
 
     function imageFromElement(element) {
         if (!element) return '';
+        var style = element.getAttribute && element.getAttribute('style') || '';
+        var bg = style.match(/background(?:-image)?\s*:[^;]*url\((['"]?)(.*?)\1\)/i);
+        if (bg && bg[2] && !/placeholder|spinner|blank\.(gif|png)|img_load|data:image/i.test(bg[2])) return bg[2];
+
+        var dataBg = element.getAttribute && (
+            element.getAttribute('data-bg') || element.getAttribute('data-background') ||
+            element.getAttribute('data-image') || element.getAttribute('data-thumb') || element.getAttribute('data-poster')
+        );
+        if (dataBg && !/placeholder|spinner|loading|blank\.(gif|png)|img_load|data:image/i.test(dataBg)) return dataBg;
+
         var images = [];
         if (element.tagName && element.tagName.toLowerCase() === 'img') images.push(element);
         if (element.querySelectorAll) {
             var found = element.querySelectorAll('img');
             for (var i = 0; i < found.length && i < 8; i++) images.push(found[i]);
         }
-
         for (var j = 0; j < images.length; j++) {
             var img = images[j];
             var value = img.getAttribute('data-src') || img.getAttribute('data-original') ||
@@ -559,9 +502,9 @@
             if (excludedContext(node)) return null;
             var tag = String(node.tagName || '').toLowerCase();
             if (tag === 'main' || tag === 'body') break;
-            if (node.querySelector && node.querySelector('img')) {
+            if (imageFromElement(node)) {
                 var links = node.querySelectorAll ? node.querySelectorAll('a[href]') : [];
-                if (links.length <= 2) return node;
+                if (links.length <= 3) return node;
                 break;
             }
         }
@@ -572,15 +515,8 @@
         if (!href || href === '#' || /^(javascript:|mailto:|tel:)/i.test(href)) return false;
         var resolved = resolveUrl(href, source.mirrors[0] + '/');
         var path = resolved.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
-
-        if (source.id === 'pornhub') return /view_video\.php/i.test(resolved) && /[?&]viewkey=/i.test(resolved);
-        if (source.id === 'eporner') return /\/video-[a-z0-9]+(?:\/|$)/i.test(path);
-        if (source.id === 'hqporner') return /\/hdporn\/[^/?#]+\.html$/i.test(path) || /\/video\/[^/?#]+\.html$/i.test(path);
-        if (source.id === 'xvideos') return /(?:^|\/)video(?:\.|)(?:[a-z0-9]{5,})(?:\/|$)/i.test(path);
-
         var tizamCategoryVideo = source.id === 'tizam' && /^\/categories\/[^/]+\/[^/]+/i.test(path);
         if (!tizamCategoryVideo && /^\/(?:new-update|most-popular|the-best|full-hd|new|popular|best|hd|top|newest|search|tag|tags|category|categories|page|pornstars|channels|login|register|premium|random|about|contact|privacy|terms)(?:\/|$)/i.test(path)) return false;
-
         var parts = path.split('/').filter(Boolean);
         if (source.id === 'lenporno') return parts.length >= 1 && parts[parts.length - 1].length > 5;
         if (source.id === 'tizam') {
@@ -603,7 +539,7 @@
         }
         if (!title) title = anchor.textContent || '';
         if (!title && poster) title = poster.split('/').pop().split('?')[0].replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ');
-        return htmlText(title || 'Видео');
+        return htmlText(title || '');
     }
 
     function durationFromText(value) {
@@ -618,9 +554,7 @@
             parsed.hash = '';
             parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
             parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
-            if (source && (source.id === 'lenporno' || source.id === 'tizam')) {
-                parsed.search = '';
-            }
+            if (source && (source.id === 'lenporno' || source.id === 'tizam')) parsed.search = '';
             return parsed.protocol.toLowerCase() + '//' + parsed.host.toLowerCase() + parsed.pathname + (parsed.search || '');
         } catch (e) {
             var fallback = String(url).split('#')[0].replace(/\/+$/, '');
@@ -630,9 +564,9 @@
     }
 
     function addCardSeen(seen, item, source) {
-        var urlKey = 'url:' + normalizeCardUrl(item.page || item.url, source);
-        if (!urlKey || seen[urlKey]) return false;
-        seen[urlKey] = true;
+        var key = 'url:' + normalizeCardUrl(item.page || item.url, source);
+        if (!key || seen[key]) return false;
+        seen[key] = true;
         return true;
     }
 
@@ -655,21 +589,15 @@
             var root = cardRoot(anchor);
             if (!root || excludedContext(root)) continue;
             var posterRaw = imageFromElement(anchor) || imageFromElement(root);
-            if (!posterRaw) continue;
+            var title = titleFromElement(anchor, root, posterRaw);
+            if (!posterRaw && !title) continue;
             var page = resolveUrl(href, base + '/');
-            var poster = resolveUrl(posterRaw, base + '/');
+            var poster = posterRaw ? resolveUrl(posterRaw, base + '/') : '';
             var text = root.textContent || '';
             var item = {
-                id: page,
-                page: page,
-                url: page,
-                title: titleFromElement(anchor, root, posterRaw),
-                poster: poster,
-                img: poster,
-                duration: durationFromText(text),
-                quality: qualityFromText(text + ' ' + posterRaw),
-                source: source.id,
-                sourceName: source.name
+                id: page, page: page, url: page, title: title || 'Видео', poster: poster, img: poster,
+                duration: durationFromText(text), quality: qualityFromText(text + ' ' + posterRaw),
+                source: source.id, sourceName: source.name
             };
             if (addCardSeen(seen, item, source)) items.push(item);
         }
@@ -682,7 +610,6 @@
         var seen = Object.create(null);
         var re = /<a\b[^>]*>(?:(?!<\/a>)[\s\S]){0,4000}?<\/a>/gi;
         var match;
-
         while ((match = re.exec(scoped)) && items.length < MAX_ITEMS) {
             var block = match[0];
             var open = block.match(/^<a\b[^>]*>/i);
@@ -691,22 +618,17 @@
             if (!isValidVideoUrl(href, source)) continue;
             var page = resolveUrl(href, base + '/');
             var imgMatch = block.match(/<img\b[^>]*>/i);
-            var posterRaw = imgMatch ? (attr(imgMatch[0], 'data-src') || attr(imgMatch[0], 'data-original') || attr(imgMatch[0], 'src')) : '';
-            if (!posterRaw || /placeholder|spinner|loading|blank\./i.test(posterRaw)) continue;
-            var poster = resolveUrl(posterRaw, base + '/');
-            var title = attr(open[0], 'title') || attr(open[0], 'aria-label') || (imgMatch && attr(imgMatch[0], 'alt')) || 'Видео';
+            var bgMatch = block.match(/background(?:-image)?\s*:[^;]*url\((['"]?)(.*?)\1\)/i);
+            var posterRaw = (imgMatch && (attr(imgMatch[0], 'data-src') || attr(imgMatch[0], 'data-original') || attr(imgMatch[0], 'src'))) || (bgMatch && bgMatch[2]) || '';
+            if (/placeholder|spinner|loading|blank\./i.test(posterRaw)) posterRaw = '';
+            var title = htmlText(attr(open[0], 'title') || attr(open[0], 'aria-label') || (imgMatch && attr(imgMatch[0], 'alt')) || '');
+            if (!posterRaw && !title) continue;
+            var poster = posterRaw ? resolveUrl(posterRaw, base + '/') : '';
             var plain = htmlText(block);
             var item = {
-                id: page,
-                page: page,
-                url: page,
-                title: htmlText(title),
-                poster: poster,
-                img: poster,
-                duration: durationFromText(plain),
-                quality: qualityFromText(plain + ' ' + posterRaw),
-                source: source.id,
-                sourceName: source.name
+                id: page, page: page, url: page, title: title || 'Видео', poster: poster, img: poster,
+                duration: durationFromText(plain), quality: qualityFromText(plain + ' ' + posterRaw),
+                source: source.id, sourceName: source.name
             };
             if (addCardSeen(seen, item, source)) items.push(item);
         }
@@ -722,16 +644,60 @@
 
     /* ----------------------------- PAGINATION ----------------------------- */
 
+    function normalizeRequestUrl(url) {
+        try {
+            var parsed = new URL(url);
+            parsed.hash = '';
+            parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+            parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/');
+            if (parsed.searchParams.sort) parsed.searchParams.sort();
+            return parsed.protocol.toLowerCase() + '//' + parsed.host.toLowerCase() + parsed.pathname + parsed.search;
+        } catch (e) { return String(url || '').split('#')[0].replace(/\/+$/, '').toLowerCase(); }
+    }
+
     function pageUrlFromHtml(html, currentUrl, source) {
         if (typeof DOMParser === 'undefined') return '';
         var doc;
         try { doc = new DOMParser().parseFromString(String(html || ''), 'text/html'); } catch (e) { return ''; }
-        var next = doc.querySelector('a[rel="next"], .pagination__next, .page-next, .next-page, .pagination a.next');
-        if (next) return resolveUrl(next.getAttribute('href'), currentUrl);
+        if (!doc || !doc.querySelectorAll) return '';
+
+        var anchors = doc.querySelectorAll('a[href]');
+        for (var i = 0; i < anchors.length; i++) {
+            var a = anchors[i];
+            var href = a.getAttribute('href') || '';
+            if (!href || href === '#') continue;
+            var text = htmlText(a.textContent || a.getAttribute('aria-label') || a.getAttribute('title') || '');
+            var cls = String(a.className || '') + ' ' + String((a.parentElement && a.parentElement.className) || '');
+            var rel = String(a.getAttribute('rel') || '');
+            var isNext = /(^|\s)next(\s|$)/i.test(rel) || /next|pagination__next|page-next|next-page/i.test(cls) ||
+                /следующ|далее|вперед|вперёд|next|>|»|›/i.test(text);
+            if (!isNext) continue;
+            var candidate = resolveUrl(href, currentUrl);
+            if (!candidate || normalizeRequestUrl(candidate) === normalizeRequestUrl(currentUrl)) continue;
+            try {
+                var c = new URL(candidate), cur = new URL(currentUrl);
+                if (c.hostname.toLowerCase().replace(/^www\./, '') !== cur.hostname.toLowerCase().replace(/^www\./, '')) continue;
+            } catch (e) {}
+            return candidate;
+        }
+
+        var pager = doc.querySelector('.pagination, .navigation, .pages, .page-nav, .paginator, .nav-links');
+        if (pager) {
+            var pageLinks = pager.querySelectorAll('a[href]');
+            var currentNumber = 1;
+            var m = String(currentUrl).match(/[?&]p=(\d+)/i) || String(currentUrl).match(/\/page\/(\d+)/i);
+            if (m) currentNumber = parseInt(m[1], 10);
+            for (var j = 0; j < pageLinks.length; j++) {
+                if (parseInt(htmlText(pageLinks[j].textContent || ''), 10) === currentNumber + 1) {
+                    return resolveUrl(pageLinks[j].getAttribute('href'), currentUrl);
+                }
+            }
+        }
+
         if (source && source.id === 'tizam') {
             try {
-                var u = new URL(currentUrl);
-                if (u.pathname === '/' || u.pathname === '') return resolveUrl('/porn/', currentUrl);
+                var current = new URL(currentUrl);
+                if (current.pathname === '/' || current.pathname === '') return resolveUrl('/porn/', currentUrl);
             } catch (e) {}
         }
         return '';
@@ -741,12 +707,31 @@
         var seen = Object.create(null);
         (items || []).forEach(function (item) { addCardSeen(seen, item, source); });
         var firstNextUrl = pageUrlFromHtml(body, url, source);
+
+        if (!firstNextUrl) {
+            try {
+                var u = new URL(url);
+                if (source.id === 'tizam') {
+                    if (/\/porn\/?$/i.test(u.pathname)) firstNextUrl = u.origin + u.pathname.replace(/\/?$/, '/') + 'page/2/';
+                    else if (u.searchParams.has('p')) { u.searchParams.set('p', '2'); firstNextUrl = u.toString(); }
+                } else if (u.searchParams.has('p')) {
+                    u.searchParams.set('p', '2'); firstNextUrl = u.toString();
+                } else if (/\/page\/1\/?$/i.test(u.pathname)) {
+                    firstNextUrl = u.origin + u.pathname.replace(/\/page\/1\/?$/i, '/page/2/');
+                } else if (u.pathname === '/' || u.pathname === '') {
+                    firstNextUrl = u.origin + '/page/2/';
+                }
+            } catch (e) {}
+        }
+        if (firstNextUrl && normalizeRequestUrl(firstNextUrl) === normalizeRequestUrl(url)) firstNextUrl = '';
+
         var firstSeen = Object.create(null);
         Object.keys(seen).forEach(function (k) { firstSeen[k] = true; });
         catalogPaging[source.id] = {
             source: source, base: base, mode: mode, page: 1,
             currentUrl: url, nextUrl: firstNextUrl, firstUrl: url, firstNextUrl: firstNextUrl,
-            seen: seen, firstSeen: firstSeen, stopped: !firstNextUrl, _skipDepth: 0
+            seen: seen, firstSeen: firstSeen, stopped: !firstNextUrl, _skipDepth: 0,
+            loading: false, prefetch: null
         };
     }
 
@@ -754,7 +739,7 @@
         return {
             results: items || [],
             page: page,
-            total_pages: hasNext ? 999 : page,
+            total_pages: hasNext ? page + 50 : page,
             title: source.name + (page > 1 ? ' · продолжение' : ' · главная'),
             line_type: 'movie',
             category: source.id,
@@ -763,16 +748,56 @@
         };
     }
 
+    function prefetchNextPage(source) {
+        var state = catalogPaging[source.id];
+        if (!state || !state.nextUrl || state.stopped || state.loading || state.prefetch) return;
+        var targetUrl = state.nextUrl;
+        state.loading = true;
+        requestPageText(targetUrl, source, function (body, mode) {
+            state.loading = false;
+            if (state.nextUrl !== targetUrl) return;
+            var items = parseCards(body, source, targetUrl);
+            var unique = items.filter(function (item) { return addCardSeen(state.seen, item, source); });
+            var nextUrl = pageUrlFromHtml(body, targetUrl, source);
+            if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(targetUrl)) nextUrl = '';
+            state.prefetch = { url: targetUrl, items: unique, nextUrl: nextUrl, mode: mode };
+            log('prefetched:', source.id, unique.length);
+        }, function () {
+            state.loading = false;
+        });
+    }
+
     function requestNextCatalogPage(source, pageNumber, onSuccess, onError) {
         var state = catalogPaging[source.id];
         if (!state || !state.nextUrl || state.stopped) {
             return onSuccess(categoryResponse(source, pageNumber, [], false));
         }
-        requestPageText(state.nextUrl, source, function (body, mode) {
-            var items = parseCards(body, source, state.nextUrl);
+
+        if (state.prefetch && state.prefetch.url === state.nextUrl) {
+            var pf = state.prefetch;
+            state.prefetch = null;
+            state.currentUrl = pf.url;
+            state.nextUrl = pf.nextUrl;
+            state.page = pageNumber;
+            state.mode = pf.mode;
+            if (!pf.nextUrl) state.stopped = true;
+            return onSuccess(categoryResponse(source, pageNumber, pf.items, !!pf.nextUrl));
+        }
+
+        if (state.loading) {
+            setTimeout(function () { requestNextCatalogPage(source, pageNumber, onSuccess, onError); }, 350);
+            return;
+        }
+
+        var url = state.nextUrl;
+        state.loading = true;
+        requestPageText(url, source, function (body, mode) {
+            state.loading = false;
+            var items = parseCards(body, source, url);
             var unique = items.filter(function (item) { return addCardSeen(state.seen, item, source); });
-            var nextUrl = pageUrlFromHtml(body, state.nextUrl, source);
-            state.currentUrl = state.nextUrl;
+            var nextUrl = pageUrlFromHtml(body, url, source);
+            if (nextUrl && normalizeRequestUrl(nextUrl) === normalizeRequestUrl(url)) nextUrl = '';
+            state.currentUrl = url;
             state.nextUrl = nextUrl;
             state.page = pageNumber;
             state.mode = mode;
@@ -784,30 +809,25 @@
             }
             state._skipDepth = 0;
             onSuccess(categoryResponse(source, pageNumber, unique, !!nextUrl));
-        }, onError);
+        }, function (err) {
+            state.loading = false;
+            onError(err);
+        });
     }
 
     /* ------------------------------- VIDEO ------------------------------- */
 
     function findStreams(html, pageUrl) {
-        var streams = [];
-        var quality = {};
-        var seen = {};
+        var streams = [], quality = {}, seen = {};
         var textValue = String(html || '').replace(/\\\//g, '/');
-
         function add(raw, label) {
-            var value = decode(String(raw || '').replace(/[\\"'<>),;]+$/g, '').trim());
-            var url = resolveUrl(value, pageUrl);
-            if (!url || !/^https?:\/\//i.test(url)) return;
-            if (!/\.(?:m3u8|mp4|m4v|mpd)(?:[?#]|$)/i.test(url)) return;
+            var url = resolveUrl(decode(String(raw || '').replace(/[\\"'<>),;]+$/g, '').trim()), pageUrl);
+            if (!url || !/^https?:\/\//i.test(url) || !/\.(?:m3u8|mp4|m4v|mpd)(?:[?#]|$)/i.test(url)) return;
             if (!seen[url]) { seen[url] = true; streams.push(url); }
             if (label) quality[String(label).replace(/p$/i, '') + 'p'] = url;
         }
-
-        var re = /https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|m4v|mpd)(?:\?[^\s"'<>]*)?/gi;
-        var m;
+        var re = /https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|m4v|mpd)(?:\?[^\s"'<>]*)?/gi, m;
         while ((m = re.exec(textValue))) add(m[0]);
-
         var iframeMatch = textValue.match(/<iframe\b[^>]*src=["']([^"']+)["']/i);
         return { streams: streams, quality: quality, iframe: iframeMatch ? resolveUrl(iframeMatch[1], pageUrl) : '' };
     }
@@ -852,41 +872,39 @@
     /* -------------------------------- CARDS & UI -------------------------------- */
 
     function VideoCard(data) {
-        this.data = data;
-        this.item = null;
-        this.$item = null;
-        this.img = null;
-
+        this.data = data; this.item = null; this.$item = null; this.img = null;
         this.create = function () {
             this.$item = $(Lampa.Template.js('lampa_adult_card'));
             this.item = this.$item && this.$item[0];
             if (!this.item) return;
-
             this.img = this.$item.find('.card__img')[0];
             this.$item.find('.card__title').text(data.title || 'Видео');
             this.$item.find('.adult-card__meta').text(data.sourceName || data.source || 'VIDEO');
             if (data.quality) this.$item.find('.adult-card__quality').text(data.quality).show();
             if (data.duration) this.$item.find('.adult-card__duration').text(data.duration).show();
-
+            if (isWatched(data)) this.$item.find('.adult-card__watched').show();
             var self = this;
-            this.$item.on('hover:focus', function () { if (self.onFocus) self.onFocus(self.item, data); });
+            this.$item.on('hover:focus', function () {
+                if (self.onFocus) self.onFocus(self.item, data);
+                try {
+                    var parent = self.item && self.item.parentElement;
+                    if (parent && parent.children) {
+                        var children = Array.prototype.slice.call(parent.children);
+                        var idx = children.indexOf(self.item);
+                        if (idx >= 0 && children.length - idx <= 3) prefetchNextPage(getSource(data.source));
+                    }
+                } catch (e) {}
+            });
             this.$item.on('hover:enter', function () { if (self.onEnter) self.onEnter(self.item, data); });
             this.item.addEventListener('visible', this.visible.bind(this));
             this.img.onerror = function () { if (self.img) self.img.src = './img/img_broken.svg'; };
         };
-
-        this.visible = function () {
-            if (this.img) this.img.src = data.poster || './img/img_broken.svg';
-            if (this.onVisible) this.onVisible(this.item, data);
-        };
-
-        this.destroy = function () {
-            if (this.$item) this.$item.off().remove();
-            this.item = this.$item = this.img = null;
-        };
-
+        this.visible = function () { if (this.img) this.img.src = data.poster || './img/img_broken.svg'; };
+        this.destroy = function () { if (this.$item) this.$item.off().remove(); this.item = this.$item = this.img = null; };
         this.render = function (js) { return js ? this.item : this.$item; };
     }
+
+    function restoreController() { try { Lampa.Controller.toggle('content'); } catch (e) {} }
 
     function playVideo(element) {
         if (!element) return;
@@ -894,10 +912,8 @@
         Api.video(element, function (stream) {
             Lampa.Loading.stop();
             restoreController();
-            if (!stream || !stream.url) {
-                Lampa.Noty.show('Прямая ссылка на видео не найдена.');
-                return;
-            }
+            if (!stream || !stream.url) return Lampa.Noty.show('Прямая ссылка на видео не найдена.');
+            markWatched(element);
             var playerData = { title: element.title || 'Видео', url: stream.url };
             if (stream.quality && Object.keys(stream.quality).length > 1) playerData.quality = stream.quality;
             Lampa.Player.play(playerData);
@@ -921,30 +937,20 @@
             '</div>' +
         '</div>');
         box.find('.lampa-adult-state__msg').text(String(message || 'Нет ответа от источника').slice(0, 240));
-        box.find('[data-act="retry"]').on('hover:enter', function () {
-            if (onRetry) onRetry();
-        });
-        box.find('[data-act="source"]').on('hover:enter', function () {
-            showSourceSelect();
-        });
+        box.find('[data-act="retry"]').on('hover:enter', function () { if (onRetry) onRetry(); });
+        box.find('[data-act="source"]').on('hover:enter', showSourceSelect);
         container.empty().append(box);
-        try { Lampa.Controller.toggle('content'); } catch (e) {}
+        restoreController();
     }
 
     function component_category(object) {
         if (typeof Lampa.InteractionCategory !== 'function') {
-            return {
-                create: function () { return $('<div class="empty">Каталог недоступен</div>'); },
-                render: function () { return $('<div></div>'); },
-                destroy: function () {}
-            };
+            return { create: function () { return $('<div class="empty">Каталог недоступен</div>'); }, render: function () { return $('<div></div>'); }, destroy: function () {} };
         }
-
         var component = new Lampa.InteractionCategory(object);
         component.create = function () {
             var self = this;
             if (this.activity && this.activity.loader) this.activity.loader(true);
-
             function load() {
                 Api.category(object, function (data) {
                     if (self.activity && self.activity.loader) self.activity.loader(false);
@@ -960,13 +966,11 @@
             }
             load();
         };
-
         component.nextPageReuest = function (params, resolve, reject) {
             params = params || object || {};
             if (!params.source && object && object.source) params.source = object.source;
             Api.category(params, function (data) { resolve.call(component, data); }, function (err) { reject.call(component, err); });
         };
-
         component.cardRender = function (params, element, card) {
             card.onMenu = false;
             card.onEnter = function () { playVideo(element); };
@@ -974,9 +978,53 @@
         return component;
     }
 
-    function restoreController() {
-        try { Lampa.Controller.toggle('content'); } catch (e) {}
+    /* ----------------------------- DIAGNOSTICS ----------------------------- */
+
+    function createDiagnosticsProgress() {
+        var root = document.createElement('div');
+        root.id = 'lampa-adult-progress';
+        root.style.cssText = 'position:fixed;z-index:2147483000;left:50%;top:50%;transform:translate(-50%,-50%);width:640px;max-width:88vw;padding:22px 26px;border-radius:14px;background:rgba(22,24,29,.97);border:1px solid rgba(255,255,255,.16);color:#fff;font-family:Arial,sans-serif;pointer-events:none';
+        var title = document.createElement('div'); title.style.cssText = 'font-size:20px;font-weight:700;margin-bottom:12px'; title.textContent = 'Проверка источников…';
+        var track = document.createElement('div'); track.style.cssText = 'height:10px;border-radius:10px;overflow:hidden;background:rgba(255,255,255,.15);margin-bottom:12px';
+        var fill = document.createElement('div'); fill.style.cssText = 'height:100%;width:0%;background:#48b879;transition:width .2s ease'; track.appendChild(fill);
+        var info = document.createElement('div'); info.style.cssText = 'font-size:15px;opacity:.85'; info.textContent = 'Подготовка…';
+        root.appendChild(title); root.appendChild(track); root.appendChild(info);
+        document.body.appendChild(root);
+        return {
+            update: function (pct, text) { fill.style.width = Math.max(0, Math.min(100, pct)) + '%'; info.textContent = text; },
+            remove: function () { if (root && root.parentNode) root.parentNode.removeChild(root); }
+        };
     }
+
+    function runDiagnostics() {
+        var results = [], firstCard = null, idx = 0, total = SOURCES.length;
+        var progress = createDiagnosticsProgress();
+        function next() {
+            if (idx >= total) {
+                progress.remove();
+                var items = results.map(function (r) { return { title: r.title, subtitle: r.detail }; });
+                if (firstCard) items.push({ title: '▶ Проверить первое найденное видео', action: 'play', card: firstCard });
+                items.push({ title: '↻ Повторить диагностику', action: 'retry' });
+                return showSelect('Lampa Adult · диагностика ' + VERSION, items, function (item) {
+                    if (item.action === 'play' && item.card) playVideo(item.card);
+                    else if (item.action === 'retry') runDiagnostics();
+                });
+            }
+            var source = SOURCES[idx];
+            progress.update(Math.round((idx / total) * 100), 'Проверяется: ' + source.name);
+            requestHomepage(source, function (cards, base, mode) {
+                if (!firstCard && cards.length) firstCard = cards[0];
+                results.push({ title: '✓ ' + source.name + ': ' + cards.length + ' карточек (' + mode + ')', detail: 'Зеркало: ' + base });
+                idx++; next();
+            }, function (err) {
+                results.push({ title: '✗ ' + source.name + ': ошибка', detail: String(err || '').slice(0, 180) });
+                idx++; next();
+            }, { noCache: true });
+        }
+        next();
+    }
+
+    /* -------------------------------- MENU -------------------------------- */
 
     function showSelect(title, items, callback) {
         Lampa.Select.show({ title: title, items: items, onSelect: callback, onBack: restoreController });
@@ -984,13 +1032,7 @@
 
     function openCatalog(sourceId) {
         var source = getSource(sourceId);
-        Lampa.Activity.push({
-            url: source.id,
-            title: 'Lampa Adult · ' + source.name,
-            component: 'lampa_adult_category',
-            page: 1,
-            source: source.id
-        });
+        Lampa.Activity.push({ url: source.id, title: 'Lampa Adult · ' + source.name, component: 'lampa_adult_category', page: 1, source: source.id });
     }
 
     function showSourceSelect() {
@@ -1012,12 +1054,9 @@
     function showModeSelect() {
         var current = storageGet(STORAGE_MODE, 'auto');
         var modes = [
-            { title: 'Авто', value: 'auto' },
-            { title: 'Напрямую', value: 'direct' },
-            { title: 'CodeTabs', value: 'codetabs' },
-            { title: 'AllOrigins', value: 'allorigins' },
-            { title: 'CorsProxy', value: 'corsproxy' },
-            { title: 'cors.dev', value: 'cors' }
+            { title: 'Авто', value: 'auto' }, { title: 'Напрямую', value: 'direct' },
+            { title: 'CodeTabs', value: 'codetabs' }, { title: 'AllOrigins', value: 'allorigins' },
+            { title: 'CorsProxy', value: 'corsproxy' }, { title: 'cors.dev', value: 'cors' }
         ];
         showSelect('Lampa Adult · соединение', modes.map(function (m) {
             return { title: (m.value === current ? '✓ ' : '') + m.title, value: m.value };
@@ -1035,6 +1074,7 @@
             { title: '▶ Открыть главную · ' + source.name, subtitle: 'Режим: ' + mode + ' · кэш: ' + Object.keys(cache).length, action: 'open' },
             { title: 'Источник: ' + source.name, action: 'source' },
             { title: 'Режим соединения: ' + mode, action: 'mode' },
+            { title: 'Проверить все источники', action: 'diagnostics' },
             { title: 'Очистить кэш и маршруты', action: 'clear' }
         ], function (item) {
             Lampa.Select.close();
@@ -1042,6 +1082,7 @@
                 if (item.action === 'open') openCatalog(source.id);
                 else if (item.action === 'source') showSourceSelect();
                 else if (item.action === 'mode') showModeSelect();
+                else if (item.action === 'diagnostics') runDiagnostics();
                 else if (item.action === 'clear') {
                     cache = {};
                     SOURCES.forEach(function (s) {
@@ -1055,8 +1096,10 @@
         });
     }
 
+    /* -------------------------------- STYLES -------------------------------- */
+
     function injectStyles() {
-        if (document.getElementById('lampa-adult-v064-css')) return;
+        if (document.getElementById('lampa-adult-v066-css')) return;
         var css = ''
             + '.category-full.lampa-adult-grid{display:grid !important;grid-template-columns:repeat(auto-fill,minmax(14em,1fr)) !important;gap:.8em !important;padding:1em env(safe-area-inset-right,1em) 1em env(safe-area-inset-left,1em) !important;align-items:start !important;}'
             + '.lampa-adult-grid .adult-card{width:100% !important;max-width:100% !important;margin:0 !important;flex:none !important;position:relative !important;transition:transform .14s ease,box-shadow .14s ease !important;}'
@@ -1066,6 +1109,7 @@
             + '.adult-card .card__view::after{content:\'\' !important;position:absolute !important;left:0 !important;right:0 !important;bottom:0 !important;height:38% !important;background:linear-gradient(to top,rgba(0,0,0,.72),transparent) !important;pointer-events:none !important;z-index:1 !important;}'
             + '.adult-card__meta{position:absolute;left:.35em;top:.35em;padding:.1em .4em;border-radius:.25em;background:rgba(0,0,0,.72);color:#fff;font-size:.62em;z-index:2;}'
             + '.adult-card__quality{display:none;position:absolute;right:.35em;top:.35em;padding:.1em .4em;border-radius:.25em;background:rgba(72,184,121,.9);color:#0b140e;font-weight:700;font-size:.62em;z-index:2;}'
+            + '.adult-card__watched{display:none;position:absolute;left:.35em;bottom:.35em;padding:.1em .4em;border-radius:.25em;background:rgba(0,0,0,.78);color:#48b879;font-size:.62em;font-weight:700;z-index:2;}'
             + '.adult-card__duration{position:absolute;right:.35em;bottom:.35em;padding:.1em .4em;border-radius:.25em;background:rgba(0,0,0,.78);color:#fff;font-size:.65em;z-index:2;}'
             + '.adult-card.focus{transform:scale(1.04) !important;box-shadow:0 0 0 3px #fff,0 0 24px rgba(72,184,121,.85) !important;z-index:5 !important;border-radius:.45em !important;outline:none !important;}'
             + '.adult-card.focus .card__view{transform:none !important;}'
@@ -1077,7 +1121,7 @@
             + '.lampa-adult-btn{padding:.65em 1.2em;border-radius:.4em;background:rgba(255,255,255,.14);cursor:pointer;}'
             + '.lampa-adult-btn.focus{background:#48b879;color:#0b140e;font-weight:700;outline:none;}';
         var style = document.createElement('style');
-        style.id = 'lampa-adult-v064-css';
+        style.id = 'lampa-adult-v066-css';
         style.textContent = css;
         document.head.appendChild(style);
     }
@@ -1092,6 +1136,7 @@
                     '<img src="./img/img_load.svg" class="card__img" loading="lazy" decoding="async">' +
                     '<div class="adult-card__meta"></div>' +
                     '<div class="adult-card__quality"></div>' +
+                    '<div class="adult-card__watched">✓ Просмотрено</div>' +
                     '<div class="adult-card__duration" style="display:none"></div>' +
                 '</div>' +
                 '<div class="card__title"></div>' +
@@ -1107,6 +1152,7 @@
                 '<div class="menu__text">Lampa Adult</div>' +
                 '</li>');
             button.on('hover:enter', showRootMenu);
+            button.on('hover:long', runDiagnostics);
             list.append(button);
         }
 
