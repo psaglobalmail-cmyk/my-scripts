@@ -1,36 +1,38 @@
 /**
- * Lampa Adult v0.6.93b (compact)
- * - Динамические группы (без поиска), поток: Источник -> Группы -> Лента.
- * - Жёсткий фильтр категорий (без /categories/ и видео-слагов), стоп-кран на sec:empty.
- * - Раздельный кэш и пагинация (source.id + sectionUrl), защита от дублей prefetch.
- * - Лёгкий blur-up + скелетон без loading="lazy", буфер логов с редким сбросом в Storage.
+ * Lampa Adult v0.6.94b
+ * - Умный prefetch: (page + 1 <= total_pages) + последние 2-3 карточки + жёсткий isPrefetching.
+ * - Единый normalizeCacheKey(url) для кэша и пагинации.
+ * - Ранний отсев хабов в parseCards + дедупликация по slug для Lenporno.
+ * - Negative cache (failedVideoCache, TTL 120s) для видео.
+ * - Приоритет потоков: mp4 480p/720p -> m3u8 -> 1080p+; прямой старт для Telegram.
+ * - Исключение /porn из групп Tizam.
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.93b';
+    var VERSION = '0.6.94b';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
     var TELEGRAM_MANIFEST_URL = '';
-    var READY_KEY = 'plugin_lampa_adult_v0693b_ready';
+    var READY_KEY = 'plugin_lampa_adult_v0694b_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
     var CACHE_TTL = 3 * 60 * 1000;
     var CATEGORY_TTL = 30 * 60 * 1000;
+    var FAILED_VIDEO_TTL = 120000;
     var REQ_TIMEOUT = 6000;
     var VIDEO_TIMEOUT = 4200;
     var TIZAM_DIRECT_TIMEOUT = 8500;
     var MAX_ITEMS = 72;
     var MAX_LOGS = 250;
-    var PREFETCH_PX = 1600;
 
-    var K_SOURCE = 'lampa_adult_v0693b_source';
-    var K_MODE = 'lampa_adult_v0693b_mode';
-    var K_MIRROR = 'lampa_adult_v0693b_mirror_';
-    var K_LAST_MODE = 'lampa_adult_v0693b_last_mode_';
-    var K_WATCHED = 'lampa_adult_v0693b_watched';
-    var K_LOGS = 'lampa_adult_v0693b_logs';
+    var K_SOURCE = 'lampa_adult_v0694b_source';
+    var K_MODE = 'lampa_adult_v0694b_mode';
+    var K_MIRROR = 'lampa_adult_v0694b_mirror_';
+    var K_LAST_MODE = 'lampa_adult_v0694b_last_mode_';
+    var K_WATCHED = 'lampa_adult_v0694b_watched';
+    var K_LOGS = 'lampa_adult_v0694b_logs';
 
     var PROXIES = {
         codetabs: function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); },
@@ -47,6 +49,7 @@
     var cache = Object.create(null);
     var catCache = Object.create(null);
     var paging = Object.create(null);
+    var failedVideoCache = Object.create(null);
     var logs = [];
     var flushTimer = null;
     var RequestClass = window.Lampa && (Lampa.Reguest || Lampa.Network);
@@ -122,22 +125,62 @@
         return decode(String(s || '').replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).trim();
     }
 
-    function normUrl(u, base, stripSearch) {
+    function normalizeCacheKey(url, base) {
+        if (!url) return '';
+        try {
+            var p = base ? new URL(decode(url).trim(), base) : new URL(decode(url).trim());
+            if (!/^https?:$/i.test(p.protocol)) return '';
+            var params = [];
+            p.searchParams.forEach(function (val, key) { params.push([key, val]); });
+            params.sort(function (a, b) {
+                return a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : (a[0] < b[0] ? -1 : 1);
+            });
+            var query = '';
+            if (params.length) {
+                var usp = new URLSearchParams();
+                params.forEach(function (pair) { usp.append(pair[0], pair[1]); });
+                query = '?' + usp.toString();
+            }
+            var pathname = p.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+            return p.protocol.toLowerCase() + '//' + p.hostname.toLowerCase().replace(/^www\./, '') + pathname + query;
+        } catch (e) {
+            return String(url || '').split('#')[0].replace(/\/+$/, '').toLowerCase();
+        }
+    }
+
+    function resolveUrl(u, base) {
         if (!u) return '';
         try {
             var p = base ? new URL(decode(u).trim(), base) : new URL(decode(u).trim());
             if (!/^https?:$/i.test(p.protocol)) return '';
             p.hash = '';
-            p.hostname = p.hostname.toLowerCase().replace(/^www\./, '');
-            p.pathname = p.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
-            if (stripSearch) p.search = '';
-            else if (p.searchParams.sort) p.searchParams.sort();
             return p.toString();
         } catch (e) { return ''; }
     }
 
+    function extractSlug(url, base) {
+        var norm = normalizeCacheKey(url, base);
+        if (!norm) return '';
+        try {
+            var parts = new URL(norm).pathname.split('/').filter(Boolean);
+            return (parts[parts.length - 1] || '').toLowerCase();
+        } catch (e) {
+            var clean = norm.split('?')[0].split('/').filter(Boolean);
+            return (clean[clean.length - 1] || '').toLowerCase();
+        }
+    }
+
+    function dedupeKey(item, src) {
+        var raw = (item && (item.page || item.url || item.id)) || '';
+        if (src && src.id === 'lenporno') {
+            var slug = extractSlug(raw, (src.mirrors && src.mirrors[0]) || '');
+            if (slug) return 'slug:' + slug;
+        }
+        return 'url:' + normalizeCacheKey(raw, (src && src.mirrors && src.mirrors[0]) || '').toLowerCase();
+    }
+
     function pagingKey(sourceId, sectionUrl) {
-        return (sourceId || 'lenporno') + '::' + (sectionUrl ? normUrl(sectionUrl, '', false).toLowerCase() : 'home');
+        return (sourceId || 'lenporno') + '::' + (sectionUrl ? normalizeCacheKey(sectionUrl).toLowerCase() : 'home');
     }
 
     function mirrorsOrder(src) {
@@ -181,12 +224,14 @@
 
     function isWatched(item) {
         var map = sGet(K_WATCHED, {});
-        var k = normUrl(item && (item.page || item.url || item.id), '', true).toLowerCase();
+        var src = getSource(item && item.source);
+        var k = dedupeKey(item, src);
         return !!(k && map[k]);
     }
 
     function markWatched(item) {
-        var k = normUrl(item && (item.page || item.url || item.id), '', true).toLowerCase();
+        var src = getSource(item && item.source);
+        var k = dedupeKey(item, src);
         if (!k) return;
         var map = sGet(K_WATCHED, {});
         map[k] = Date.now();
@@ -196,6 +241,21 @@
             keys.slice(0, keys.length - 300).forEach(function (x) { delete map[x]; });
         }
         sSet(K_WATCHED, map);
+    }
+
+    function isFailedVideoCached(url) {
+        var key = normalizeCacheKey(url).toLowerCase();
+        if (!key) return false;
+        var ts = failedVideoCache[key];
+        if (!ts) return false;
+        if (Date.now() - ts < FAILED_VIDEO_TTL) return true;
+        delete failedVideoCache[key];
+        return false;
+    }
+
+    function markFailedVideo(url) {
+        var key = normalizeCacheKey(url).toLowerCase();
+        if (key) failedVideoCache[key] = Date.now();
     }
 
     /* ---------------------------- NETWORK ---------------------------- */
@@ -298,12 +358,13 @@
     /* ---------------------------- PARSERS ---------------------------- */
 
     function isVideoUrl(href, src) {
-        var u = normUrl(href, (src.mirrors[0] || 'https://example.com') + '/', true);
+        if (/\/(category|tag|model|pornstars)\//i.test(String(href || ''))) return false;
+        var u = resolveUrl(href, (src.mirrors[0] || 'https://example.com') + '/');
         if (!u) return false;
         var path = new URL(u).pathname;
         if (src.id === 'tizam') {
             if (/^\/categories\/[^/]+\/[^/]+/i.test(path)) return true;
-            if (/^\/porn\/[^/]+/i.test(path)) return false;
+            if (/^\/porn(?:\/|$)/i.test(path)) return false;
             return /\.(?:html?|php)$/i.test(path) || /\/(?:video|watch|view)\/[^/]{3,}/i.test(path);
         }
         if (/^\/(?:new-update|most-popular|the-best|full-hd|categories|category|tags|tag|search|page|login|about|contact)(?:\/|$)/i.test(path)) return false;
@@ -324,13 +385,12 @@
             var a = links[i];
             var title = textClean(a.textContent || a.getAttribute('title') || '');
             if (!title || title.length < 2 || title.length > 34 || /^\d+$/.test(title)) continue;
-            var u = normUrl(a.getAttribute('href'), base + '/', true);
+            var u = normalizeCacheKey(a.getAttribute('href'), base + '/');
             if (!u || !isSameOrMirror(u, base + '/', src)) continue;
             var path = new URL(u).pathname;
             var parts = path.split('/').filter(Boolean);
-            // Отсекаем сам /categories/, /porn/<video-slug>/ и глубокие пути вида /categories/<a>/<b>/
             if (path === '/' || /^\/categories\/?$/i.test(path) || deny.test(path) || !allow.test(path)) continue;
-            if (src.id === 'tizam' && (/^\/porn\/[^/]+/i.test(path) || (parts[0] === 'categories' && parts.length > 2))) continue;
+            if (src.id === 'tizam' && (/^\/porn(?:\/|$)/i.test(path) || (parts[0] === 'categories' && parts.length > 2))) continue;
             if (seen[u]) continue;
             seen[u] = true;
             out.push({ id: u, title: title, url: u });
@@ -360,23 +420,25 @@
         for (var i = 0; i < anchors.length && items.length < MAX_ITEMS; i++) {
             var a = anchors[i];
             var href = a.getAttribute('href') || '';
+            if (/\/(category|tag|model|pornstars)\//i.test(href)) continue;
             if (!isVideoUrl(href, src)) continue;
             var root = (a.closest && a.closest('.thumb-block,.thumb,.video-item,.video-card,.shortstory,.item')) || a.parentElement || a;
             var posterRaw = pickPoster(a) || pickPoster(root);
             var title = textClean(a.getAttribute('title') || (root.querySelector && (root.querySelector('.title,.video-title,.thumb-under a') || {}).textContent) || a.textContent || '');
             if (!posterRaw && !title) continue;
-            var page = normUrl(href, base + '/', src.id === 'lenporno' || src.id === 'tizam');
-            if (!page || seen[page]) continue;
-            seen[page] = true;
-            var poster = posterRaw ? normUrl(posterRaw, base + '/', false) : '';
-            var txt = root.textContent || '';
-            var dur = (txt.match(/\b(\d{1,3}:\d{2}(?::\d{2})?)\b/) || [])[1] || '';
-            var qm = (txt + ' ' + posterRaw).match(/\b(4K|2160p|1080p|720p|480p)\b/i);
-            items.push({
-                id: page, page: page, url: page, title: title || 'Видео', poster: poster,
-                duration: dur, quality: qm ? qm[1].replace(/2160p/i, '4K') : '',
+            var page = resolveUrl(href, base + '/');
+            if (!page) continue;
+            var item = {
+                id: page, page: page, url: page, title: title || 'Видео',
+                poster: posterRaw ? resolveUrl(posterRaw, base + '/') : '',
+                duration: ((root.textContent || '').match(/\b(\d{1,3}:\d{2}(?::\d{2})?)\b/) || [])[1] || '',
+                quality: (((root.textContent || '') + ' ' + posterRaw).match(/\b(4K|2160p|1080p|720p|480p)\b/i) || [])[1] || '',
                 source: src.id, sourceName: src.name
-            });
+            };
+            var dKey = dedupeKey(item, src);
+            if (!dKey || seen[dKey]) continue;
+            seen[dKey] = true;
+            items.push(item);
         }
         return items;
     }
@@ -385,13 +447,15 @@
         if (typeof DOMParser === 'undefined') return '';
         var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
         var links = doc.querySelectorAll('a[href]');
+        var curKey = normalizeCacheKey(curUrl).toLowerCase();
         for (var i = 0; i < links.length; i++) {
             var a = links[i];
             var txt = textClean(a.textContent || a.getAttribute('aria-label') || '');
             var cls = (a.className || '') + ' ' + ((a.parentElement && a.parentElement.className) || '');
             if (!/(^|\s)next(\s|$)/i.test(a.getAttribute('rel') || '') && !/next|pagination__next/i.test(cls) && !/следующ|далее|next|»/i.test(txt)) continue;
-            var cand = normUrl(a.getAttribute('href'), curUrl, false);
-            if (cand && cand !== curUrl && isSameOrMirror(cand, curUrl, src)) return cand;
+            var cand = resolveUrl(a.getAttribute('href'), curUrl);
+            if (!cand || normalizeCacheKey(cand).toLowerCase() === curKey) continue;
+            if (isSameOrMirror(cand, curUrl, src)) return cand;
         }
         try {
             var u = new URL(curUrl);
@@ -427,10 +491,12 @@
             var st = paging[key];
             if (st && st.firstUrl) {
                 st.curUrl = st.firstUrl; st.nextUrl = st.firstNextUrl; st.page = 1;
-                st.stopped = !st.nextUrl; st.loading = false; st.prefetch = null; st.waiting = [];
+                st.totalPages = st.firstTotalPages || (st.firstNextUrl ? 51 : 1);
+                st.stopped = !st.nextUrl; st.isPrefetching = false; st.loading = false; st.prefetch = null; st.waiting = [];
                 st.seen = Object.create(null);
                 Object.keys(st.firstSeen).forEach(function (k) { st.seen[k] = true; });
             }
+            addLog('sec:cache', key);
             return ok(cEntry.items, cEntry.base, cEntry.mode);
         }
 
@@ -451,13 +517,15 @@
             }
 
             var seen = Object.create(null), firstSeen = Object.create(null);
-            items.forEach(function (it) { seen[it.page] = firstSeen[it.page] = true; });
+            items.forEach(function (it) { var k = dedupeKey(it, src); if (k) seen[k] = firstSeen[k] = true; });
             var firstNext = nextPageUrl(body, base, src);
+            var totalPages = firstNext ? 51 : 1;
             paging[key] = {
                 src: src, title: sectionTitle || '', base: origin, mode: mode, page: 1,
+                totalPages: totalPages, firstTotalPages: totalPages,
                 curUrl: base, nextUrl: firstNext, firstUrl: base, firstNextUrl: firstNext,
                 seen: seen, firstSeen: firstSeen, stopped: !firstNext,
-                loading: false, prefetch: null, waiting: []
+                loading: false, isPrefetching: false, prefetch: null, waiting: []
             };
             if (!opts.noCache) cache[key] = { time: Date.now(), items: items, base: origin, mode: mode };
             addLog('sec:ok', src.id + ' ' + items.length + ' next=' + (firstNext || 'none'));
@@ -480,27 +548,35 @@
         tryMirror();
     }
 
-    function prefetch(src, key) {
+    function prefetchNext(src, key) {
         var st = paging[key];
-        if (!st || !st.nextUrl || st.stopped || st.loading || st.prefetch) return;
+        if (!st || st.isPrefetching || st.loading || st.prefetch || st.stopped || !st.nextUrl) return;
+        if (st.page + 1 > st.totalPages) return;
+
+        st.isPrefetching = true;
         var target = st.nextUrl;
-        st.loading = true;
-        addLog('pf:start', src.id + ' ' + target);
+        addLog('pf:start', src.id + ' p=' + (st.page + 1));
+
         reqPage(target, src, {}, function (body, mode, usedUrl) {
-            st.loading = false;
             var base = usedUrl || target;
             var unique = parseCards(body, src, base).filter(function (it) {
-                if (st.seen[it.page]) return false;
-                st.seen[it.page] = true; return true;
+                var k = dedupeKey(it, src);
+                if (!k || st.seen[k]) return false;
+                st.seen[k] = true;
+                return true;
             });
             var nxt = nextPageUrl(body, base, src);
-            if (nxt === base) nxt = '';
+            if (nxt && normalizeCacheKey(nxt).toLowerCase() === normalizeCacheKey(base).toLowerCase()) nxt = '';
             st.prefetch = { url: target, base: base, items: unique, nextUrl: nxt, mode: mode };
+            st.isPrefetching = false;
             addLog('pf:ok', src.id + ' u=' + unique.length);
-            var w = st.waiting; st.waiting = []; w.forEach(function (fn) { fn(); });
+            var w = st.waiting; st.waiting = [];
+            w.forEach(function (fn) { try { fn(); } catch (e) {} });
         }, function (e) {
-            st.loading = false; addLog('pf:fail', e);
-            var w = st.waiting; st.waiting = []; w.forEach(function (fn) { fn(); });
+            st.isPrefetching = false;
+            addLog('pf:fail', e);
+            var w = st.waiting; st.waiting = [];
+            w.forEach(function (fn) { try { fn(); } catch (e) {} });
         });
     }
 
@@ -508,14 +584,16 @@
         var st = paging[key];
         if (!st || !st.nextUrl || st.stopped) return ok(makeResponse(src, st ? st.title : '', page, [], false));
 
-        if (st.prefetch && (st.prefetch.url === st.nextUrl || st.prefetch.base === st.nextUrl)) {
+        if (st.prefetch && (normalizeCacheKey(st.prefetch.url) === normalizeCacheKey(st.nextUrl) || normalizeCacheKey(st.prefetch.base) === normalizeCacheKey(st.nextUrl))) {
             var pf = st.prefetch; st.prefetch = null;
-            st.curUrl = pf.base; st.nextUrl = pf.nextUrl; st.page = page; st.stopped = !pf.nextUrl;
+            st.curUrl = pf.base; st.nextUrl = pf.nextUrl; st.page = page;
+            st.totalPages = pf.nextUrl ? Math.max(st.totalPages, page + 50) : page;
+            st.stopped = !pf.nextUrl;
             addLog('page:pf_hit', src.id + ' p=' + page);
             return ok(makeResponse(src, st.title, page, pf.items, !!pf.nextUrl));
         }
 
-        if (st.loading) {
+        if (st.loading || st.isPrefetching) {
             return st.waiting.push(function () { nextCatalogPage(src, key, page, ok, fail); });
         }
 
@@ -526,31 +604,107 @@
             st.loading = false;
             var base = usedUrl || target;
             var unique = parseCards(body, src, base).filter(function (it) {
-                if (st.seen[it.page]) return false;
-                st.seen[it.page] = true; return true;
+                var k = dedupeKey(it, src);
+                if (!k || st.seen[k]) return false;
+                st.seen[k] = true;
+                return true;
             });
             var nxt = nextPageUrl(body, base, src);
-            if (nxt === base) nxt = '';
-            st.curUrl = base; st.nextUrl = nxt; st.page = page; st.stopped = !nxt;
-            var w = st.waiting; st.waiting = []; w.forEach(function (fn) { fn(); });
+            if (nxt && normalizeCacheKey(nxt).toLowerCase() === normalizeCacheKey(base).toLowerCase()) nxt = '';
+            st.curUrl = base; st.nextUrl = nxt; st.page = page;
+            st.totalPages = nxt ? Math.max(st.totalPages, page + 50) : page;
+            st.stopped = !nxt;
+            var w = st.waiting; st.waiting = []; w.forEach(function (fn) { try { fn(); } catch (e) {} });
             ok(makeResponse(src, st.title, page, unique, !!nxt));
         }, function (e) {
             st.loading = false;
-            var w = st.waiting; st.waiting = []; w.forEach(function (fn) { fn(); });
+            var w = st.waiting; st.waiting = []; w.forEach(function (fn) { try { fn(); } catch (e) {} });
             addLog('page:err', e); fail(e);
         });
     }
 
-    function findStream(html, pageUrl) {
+    /* ---------------------------- STREAMS ---------------------------- */
+
+    function classifyStream(url, htmlContext) {
+        var u = String(url || '');
+        var isHls = /\.m3u8(?:[?#]|$)/i.test(u);
+        var qMatch = (u + ' ' + String(htmlContext || '')).match(/\b(2160p|4k|1440p|1080p|720p|480p|360p|lq)\b/i);
+        var tag = qMatch ? qMatch[1].toLowerCase() : '';
+        var rank = 50;
+        if (!isHls && /(480p|720p|lq)/i.test(tag || u)) rank = 1;
+        else if (isHls) rank = 2;
+        else if (!isHls && /(360p)/i.test(tag || u)) rank = 3;
+        else if (/(1080p|1440p|2160p|4k)/i.test(tag || u)) rank = 4;
+        return { url: u, isHls: isHls, rank: rank };
+    }
+
+    function findStreams(html, pageUrl) {
         var txt = String(html || '').replace(/\\\//g, '/');
         var matches = txt.match(/https?:\/\/[^\s"'<>]+\.(?:m3u8|mp4|m4v)(?:\?[^\s"'<>]*)?/gi) || [];
-        var pick = '';
+        var seen = Object.create(null);
+        var candidates = [];
         for (var i = 0; i < matches.length; i++) {
-            if (/file_lq|_lq\.|480|720/i.test(matches[i])) { pick = matches[i]; break; }
+            var u = resolveUrl(decode(matches[i]), pageUrl);
+            if (!u || seen[u]) continue;
+            seen[u] = true;
+            candidates.push(classifyStream(u, txt.slice(Math.max(0, txt.indexOf(matches[i]) - 80), txt.indexOf(matches[i]) + 120)));
         }
         var iframe = (txt.match(/<iframe\b[^>]*src=["']([^"']+)["']/i) || [])[1] || '';
-        return { url: pick || matches[0] || '', iframe: iframe ? normUrl(iframe, pageUrl, false) : '' };
+        return { candidates: candidates, iframe: iframe ? resolveUrl(iframe, pageUrl) : '' };
     }
+
+    function pickStream(found) {
+        if (!found) return null;
+        var list = (found.candidates || []).slice();
+        if (!list.length && found.url) list.push(classifyStream(found.url, ''));
+        if (!list.length) return null;
+        list.sort(function (a, b) { return a.rank - b.rank; });
+        return { url: list[0].url, candidates: list };
+    }
+
+    var Api = {
+        video: function (item, callback) {
+            if (!item || !item.page) return callback(null);
+            if (item.source === 'telegram') {
+                return callback({ url: item.streamUrl || item.page });
+            }
+            if (isFailedVideoCached(item.page)) {
+                addLog('video:neg_cache', item.page);
+                return callback(null);
+            }
+            addLog('video:req', (item.source || '') + ' ' + item.page);
+            var src = getSource(item.source);
+            reqPage(item.page, src, { forVideo: true, noCache: true }, function (html) {
+                var found = findStreams(html, item.page);
+                var picked = pickStream(found);
+                if (picked && picked.url) {
+                    addLog('video:ok', picked.url);
+                    return callback(picked);
+                }
+                if (!found.iframe) {
+                    markFailedVideo(item.page);
+                    addLog('video:none', item.page);
+                    return callback(null);
+                }
+                reqPage(found.iframe, src, { forVideo: true }, function (embHtml) {
+                    var emb = pickStream(findStreams(embHtml, found.iframe));
+                    if (!emb || !emb.url) {
+                        markFailedVideo(item.page);
+                        return callback(null);
+                    }
+                    addLog('video:iframe', emb.url);
+                    callback(emb);
+                }, function () {
+                    markFailedVideo(item.page);
+                    callback(null);
+                });
+            }, function (err) {
+                markFailedVideo(item.page);
+                addLog('video:fail', err);
+                callback(null);
+            });
+        }
+    };
 
     /* ---------------------------- UI & CARDS ---------------------------- */
 
@@ -585,21 +739,42 @@
 
     function playVideo(el) {
         if (!el || !el.page) return;
-        addLog('video:req', el.source + ' ' + el.page);
-        if (el.source === 'telegram') { markWatched(el); return Lampa.Player.play({ title: el.title, url: el.streamUrl || el.page }); }
         Lampa.Loading.start();
-        var src = getSource(el.source);
-        reqPage(el.page, src, { forVideo: true, noCache: true }, function (html) {
-            var f = findStream(html, el.page);
-            if (f.url) { Lampa.Loading.stop(); restoreFocus(); markWatched(el); addLog('video:ok', f.url); return Lampa.Player.play({ title: el.title, url: f.url }); }
-            if (!f.iframe) { Lampa.Loading.stop(); restoreFocus(); addLog('video:none', el.page); return Lampa.Noty.show('Ссылка на видео не найдена'); }
-            reqPage(f.iframe, src, { forVideo: true }, function (embHtml) {
-                Lampa.Loading.stop(); restoreFocus();
-                var emb = findStream(embHtml, f.iframe);
-                if (!emb.url) return Lampa.Noty.show('Ссылка на видео не найдена');
-                markWatched(el); Lampa.Player.play({ title: el.title, url: emb.url });
-            }, function () { Lampa.Loading.stop(); restoreFocus(); Lampa.Noty.show('Ошибка загрузки плеера'); });
-        }, function (err) { Lampa.Loading.stop(); restoreFocus(); addLog('video:fail', err); Lampa.Noty.show('Источник заблокировал видео'); });
+        Api.video(el, function (stream) {
+            Lampa.Loading.stop();
+            restoreFocus();
+            if (!stream || !stream.url) return Lampa.Noty.show('Ссылка на видео не найдена');
+            markWatched(el);
+            Lampa.Player.play({ title: el.title, url: stream.url });
+        });
+    }
+
+    function bindSmartPrefetch(host, src, key) {
+        var scrollEl = host.find('.scroll')[0];
+        if (!scrollEl || scrollEl.__adultSmartBound) return;
+        scrollEl.__adultSmartBound = true;
+        var timer = null;
+
+        function check() {
+            timer = null;
+            var st = paging[key];
+            if (!st || st.isPrefetching || st.loading || st.prefetch || st.stopped || !st.nextUrl) return;
+            if (st.page + 1 > st.totalPages) return;
+            var cards = host.find('.lampa-adult-grid .adult-card');
+            if (!cards.length) return;
+            var lastCard = cards.get(cards.length - 1);
+            var refCard = cards.get(Math.max(0, cards.length - 3));
+            var scrollRect = scrollEl.getBoundingClientRect();
+            var refRect = refCard.getBoundingClientRect();
+            var rowHeight = Math.max(120, lastCard.getBoundingClientRect().height || 180);
+            if (refRect.top <= scrollRect.bottom + rowHeight * 1.2) {
+                prefetchNext(src, key);
+            }
+        }
+
+        scrollEl.addEventListener('scroll', function () {
+            if (!timer) timer = setTimeout(check, 160);
+        }, { passive: true });
     }
 
     function componentCategory(object) {
@@ -616,15 +791,7 @@
                     self.build(makeResponse(src, object.sectionTitle || '', 1, items, !!(st && st.nextUrl)));
                     var host = self.render();
                     host.find('.category-full').addClass('lampa-adult-grid');
-                    var scrollEl = host.find('.scroll')[0];
-                    if (scrollEl && !scrollEl.__adultBound) {
-                        scrollEl.__adultBound = true;
-                        var t = null;
-                        scrollEl.addEventListener('scroll', function () {
-                            if (t) return;
-                            t = setTimeout(function () { t = null; if (scrollEl.scrollHeight - (scrollEl.scrollTop + scrollEl.clientHeight) <= PREFETCH_PX) prefetch(src, key); }, 150);
-                        }, { passive: true });
-                    }
+                    bindSmartPrefetch(host, src, key);
                 }, function (msg) {
                     if (self.activity && self.activity.loader) self.activity.loader(false);
                     var box = $('<div class="lampa-adult-state"><div class="lampa-adult-state__title">Раздел пуст или недоступен</div><div class="lampa-adult-state__msg"></div><div class="lampa-adult-state__actions"><div class="selector lampa-adult-btn" data-a="groups">К группам</div><div class="selector lampa-adult-btn" data-a="source">Источник</div></div></div>');
@@ -737,7 +904,7 @@
                 else if (it.act === 'diag') runDiag();
                 else if (it.act === 'logs') showLogs();
                 else if (it.act === 'clear') {
-                    cache = Object.create(null); catCache = Object.create(null); paging = Object.create(null);
+                    cache = Object.create(null); catCache = Object.create(null); paging = Object.create(null); failedVideoCache = Object.create(null);
                     SOURCES.forEach(function (s) { sDel(K_MIRROR + s.id); sDel(K_LAST_MODE + s.id); });
                     addLog('cfg:clear', 'done'); Lampa.Noty.show('Кэш и маршруты очищены'); setTimeout(showSystem, 80);
                 }
@@ -765,9 +932,9 @@
     /* ---------------------------- INIT ---------------------------- */
 
     function injectCss() {
-        if (document.getElementById('lampa-adult-v0693b-css')) return;
+        if (document.getElementById('lampa-adult-v0694b-css')) return;
         var st = document.createElement('style');
-        st.id = 'lampa-adult-v0693b-css';
+        st.id = 'lampa-adult-v0694b-css';
         st.textContent = ''
             + '@keyframes adultShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}'
             + '.category-full.lampa-adult-grid{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(14em,1fr))!important;gap:.9em!important;padding:1em!important;}'
