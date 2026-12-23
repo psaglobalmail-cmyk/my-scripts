@@ -1,39 +1,39 @@
 /**
- * Lampa Adult v0.6.97b
- * - Исправление имён: учёт img[alt]/aria-label, чистка мусорных цифр, просмотры отдельно.
- * - Крупная сетка и читаемый шрифт под ТВ.
- * - Догрузка страниц: внешний скролл + fallback по позиции фокуса/карточек.
- * - Приоритет потоков: 1080p/720p/m3u8 -> 480p/lq + кэш потоков (3 мин).
- * - Анти-логин Tizam (wp-login.php, redirect_to=, auth) и быстрый fail-fast.
+ * Lampa Adult v0.6.98b
+ * - Актуальные зеркала + автоперебор до живого ответа с видео (включая Tizam).
+ * - Фолбэк-парсер карточек для Tizam при пустом DOM.
+ * - Переключатель потолка качества для ТВ (FHD / 720p / Auto) с фолбэком.
+ * - Автоскролл фокуса под ТВ-сетку и догрузка страниц.
  */
 (function () {
     'use strict';
 
-    var VERSION = '0.6.97b';
+    var VERSION = '0.6.98b';
     var TELEGRAM_WORKER_URL = 'https://YOUR-WORKER.workers.dev';
     var TELEGRAM_API_KEY = 'PASTE_YOUR_API_KEY_HERE';
     var TELEGRAM_MANIFEST_URL = '';
-    var READY_KEY = 'plugin_lampa_adult_v0697b_ready';
+    var READY_KEY = 'plugin_lampa_adult_v0698b_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
     var CACHE_TTL = 3 * 60 * 1000;
     var CATEGORY_TTL = 30 * 60 * 1000;
     var STREAM_CACHE_TTL = 3 * 60 * 1000;
-    var FAILED_VIDEO_TTL = 120000;
+    var FAILED_VIDEO_TTL = 45000;
     var REQ_TIMEOUT = 6000;
     var VIDEO_TIMEOUT = 4200;
-    var TIZAM_DIRECT_TIMEOUT = 8500;
+    var TIZAM_DIRECT_TIMEOUT = 7500;
     var MAX_ITEMS = 72;
     var MAX_GROUPS = 140;
     var MAX_LOGS = 250;
 
-    var K_SOURCE = 'lampa_adult_v0697b_source';
-    var K_MODE = 'lampa_adult_v0697b_mode';
-    var K_MIRROR = 'lampa_adult_v0697b_mirror_';
-    var K_LAST_MODE = 'lampa_adult_v0697b_last_mode_';
-    var K_WATCHED = 'lampa_adult_v0697b_watched';
-    var K_LOGS = 'lampa_adult_v0697b_logs';
+    var K_SOURCE = 'lampa_adult_v0698b_source';
+    var K_MODE = 'lampa_adult_v0698b_mode';
+    var K_CAP = 'lampa_adult_v0698b_tv_cap';
+    var K_MIRROR = 'lampa_adult_v0698b_mirror_';
+    var K_LAST_MODE = 'lampa_adult_v0698b_last_mode_';
+    var K_WATCHED = 'lampa_adult_v0698b_watched';
+    var K_LOGS = 'lampa_adult_v0698b_logs';
 
     var PROXIES = {
         codetabs: function (u) { return 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u); },
@@ -42,8 +42,32 @@
     };
 
     var SOURCES = [
-        { id: 'lenporno', name: 'Lenporno', preferProxy: false, mirrors: ['https://my.lenporno.live', 'https://lenporno.live', 'https://hu.lenporno.xyz'] },
-        { id: 'tizam', name: 'Tizam', preferProxy: true, mirrors: ['https://big.tizam.ru', 'https://tizam.org', 'https://tizam.top'] },
+        {
+            id: 'lenporno',
+            name: 'Lenporno',
+            preferProxy: false,
+            mirrors: [
+                'https://my.lenporno.live',
+                'https://lenporno.live',
+                'https://hu.lenporno.xyz',
+                'https://lenporno.xxx',
+                'https://lenporno.mobi'
+            ]
+        },
+        {
+            id: 'tizam',
+            name: 'Tizam',
+            preferProxy: true,
+            mirrors: [
+                'https://tizam.top',
+                'https://tizam.org',
+                'https://big.tizam.ru',
+                'https://tizam.club',
+                'https://tizam.tv',
+                'https://tizam.pro',
+                'https://m.tizam.ru'
+            ]
+        },
         { id: 'telegram', name: 'Telegram', preferProxy: false, mirrors: [] }
     ];
 
@@ -114,6 +138,11 @@
         var w = id || sGet(K_SOURCE, 'lenporno');
         for (var i = 0; i < SOURCES.length; i++) if (SOURCES[i].id === w) return SOURCES[i];
         return SOURCES[0];
+    }
+
+    function getTvCap() {
+        var v = sGet(K_CAP, 'auto');
+        return (v === '720p' || v === 'fhd' || v === 'auto') ? v : 'auto';
     }
 
     function decode(s) {
@@ -295,26 +324,33 @@
         }, false, { dataType: 'text', timeout: timeout || REQ_TIMEOUT });
     }
 
+    function buildMirrorUrls(url, src, isVid) {
+        var urls = [url];
+        try {
+            var p = new URL(url);
+            var limit = src.id === 'tizam' ? (src.mirrors || []).length : (isVid ? 3 : 4);
+            mirrorsOrder(src).slice(0, limit).forEach(function (m) {
+                var mo = m.replace(/\/+$/, '');
+                var candidate = mo + p.pathname + p.search;
+                if (urls.indexOf(candidate) === -1) urls.push(candidate);
+            });
+        } catch (e) {}
+        return urls;
+    }
+
     function reqPage(url, src, opts, ok, fail) {
         opts = opts || {};
         var isVid = !!opts.forVideo;
-        var urls = [url];
-        if (!(isVid && src.id === 'tizam')) {
-            try {
-                var p = new URL(url);
-                mirrorsOrder(src).slice(0, isVid ? 2 : 3).forEach(function (m) {
-                    var mo = m.replace(/\/+$/, '');
-                    if (mo !== p.origin) urls.push(mo + p.pathname + p.search);
-                });
-            } catch (e) {}
-        }
-
-        var modes = modesOrder(src, isVid).slice(0, isVid ? 2 : 4);
+        var urls = buildMirrorUrls(url, src, isVid);
+        var modes = modesOrder(src, isVid).slice(0, isVid ? 3 : 4);
         var errs = [];
         var ui = 0;
 
         function nextUrl() {
-            if (ui >= urls.length) { addLog('page:fail', url + ' ' + errs.slice(-3).join('|')); return fail(errs.join(' | ') || 'нет ответа'); }
+            if (ui >= urls.length) {
+                addLog('page:fail', url + ' ' + errs.slice(-3).join('|'));
+                return fail(errs.join(' | ') || 'нет ответа');
+            }
             var u = urls[ui++];
             var mi = 0;
             function nextMode() {
@@ -324,16 +360,42 @@
                 reqOne(u, m, t, function (body) {
                     var prob = bodyProblem(body, u);
                     if (prob) {
-                        errs.push(m + ':' + prob);
-                        if (prob === 'AUTH_REDIRECT') return fail('AUTH_REDIRECT');
-                        if (isVid && src.id === 'tizam' && /Cloudflare\/CAPTCHA|HTTP 404/i.test(prob)) return nextUrl();
-                        if (isVid && prob === 'Cloudflare/CAPTCHA') return nextUrl();
+                        errs.push(u + ':' + m + ':' + prob);
+                        if (prob === 'AUTH_REDIRECT') return nextUrl();
+                        if (isVid && /Cloudflare\/CAPTCHA|HTTP 404/i.test(prob)) return nextUrl();
                         return nextMode();
+                    }
+                    if (opts.requireVideo) {
+                        var found = findStreams(body, u);
+                        var picked = pickStream(found);
+                        if (!picked || !picked.url) {
+                            if (found && found.iframe) {
+                                return reqPage(found.iframe, src, { forVideo: true }, function (embHtml) {
+                                    var emb = pickStream(findStreams(embHtml, found.iframe));
+                                    if (emb && emb.url) return ok(embHtml, m, u, emb);
+                                    errs.push(u + ':no_iframe_stream');
+                                    nextUrl();
+                                }, function () {
+                                    errs.push(u + ':iframe_err');
+                                    nextUrl();
+                                });
+                            }
+                            errs.push(u + ':no_stream');
+                            return nextUrl();
+                        }
+                        return ok(body, m, u, picked);
+                    }
+                    if (opts.requireItems) {
+                        var parsed = parseCardsAndGroups(body, src, u);
+                        if (!parsed.items || !parsed.items.length) {
+                            errs.push(u + ':' + m + ':empty');
+                            return nextMode();
+                        }
                     }
                     ok(body, m, u);
                 }, function (e) {
-                    errs.push(m + ':' + e);
-                    if (isVid && src.id === 'tizam' && /HTTP 404/i.test(String(e))) return nextUrl();
+                    errs.push(u + ':' + m + ':' + e);
+                    if (isVid && /HTTP 404/i.test(String(e))) return nextUrl();
                     nextMode();
                 });
             }
@@ -386,7 +448,7 @@
     /* ---------------------------- PARSERS ---------------------------- */
 
     var HUB_PATH_RE = /\/(?:category|categories|cat|genre|genres|tag|tags|model|models|pornstars|channel|channels|collections?)(?:\/|$|[?#])/i;
-    var DENY_PATH_RE = /^\/(?:login|register|signup|premium|vip|about|contact|contacts|privacy|terms|dmca|faq|help|support|random|search|page|rss|sitemap)(?:\/|$)/i;
+    var DENY_PATH_RE = /^\/(?:login|register|signup|premium|vip|about|contact|contacts|privacy|terms|dmca|faq|help|support|random|search|page|rss|sitemap|wp-login\.php)(?:\/|$)/i;
 
     function slugToTitle(url) {
         var slug = extractSlug(url);
@@ -530,12 +592,12 @@
             var resolved = resolveUrl(href, base + '/');
             if (!resolved || !isSameOrMirror(resolved, base + '/', src)) continue;
             var path = new URL(resolved).pathname;
-            var root = (a.closest && a.closest('.thumb-block,.thumb,.video-item,.video-card,.shortstory,.item')) || a.parentElement || a;
+            var root = (a.closest && a.closest('.thumb-block,.thumb,.video-item,.video-card,.shortstory,.item,.post,.entry')) || a.parentElement || a;
             var posterInfo = pickPosterInfo(a);
             var rootPosterInfo = pickPosterInfo(root);
             var posterRaw = posterInfo.url || rootPosterInfo.url;
             var altTitle = posterInfo.alt || rootPosterInfo.alt;
-            var titleNode = root.querySelector && root.querySelector('.title,.video-title,.thumb-under a,h2,h3');
+            var titleNode = root.querySelector && root.querySelector('.title,.video-title,.thumb-under a,h2,h3,.entry-title');
             var rawTitle = (titleNode && titleNode.textContent) || a.getAttribute('data-title') || a.getAttribute('title') || a.getAttribute('aria-label') || altTitle || a.textContent || '';
             var title = cleanTitle(rawTitle, resolved);
 
@@ -553,7 +615,7 @@
                 }
                 continue;
             }
-            if (!posterRaw && !title) continue;
+            if (!posterRaw && !title && src.id !== 'tizam') continue;
 
             var rootTxt = root.textContent || '';
             var item = {
@@ -659,9 +721,22 @@
             ok(items, origin, mode);
         }
 
+        var reqOpts = { requireItems: true };
         if (sectionUrl) {
             addLog('sec:start', src.id + ' ' + sectionUrl);
-            return reqPage(sectionUrl, src, opts, finish, fail);
+            return reqPage(sectionUrl, src, reqOpts, finish, function (err) {
+                if (src.id === 'tizam') {
+                    var list = mirrorsOrder(src);
+                    var idx = 0;
+                    function tryMirrorHome() {
+                        if (idx >= list.length) return fail(err || 'В разделе нет карточек');
+                        var m = list[idx++].replace(/\/+$/, '') + '/';
+                        reqPage(m, src, reqOpts, finish, tryMirrorHome);
+                    }
+                    return tryMirrorHome();
+                }
+                fail(err);
+            });
         }
 
         addLog('sec:start', src.id + ' home');
@@ -670,7 +745,7 @@
         function tryMirror() {
             if (idx >= list.length) return fail(src.name + ': нет ответа');
             var m = list[idx++];
-            reqPage(m.replace(/\/+$/, '') + '/', src, opts, finish, tryMirror);
+            reqPage(m.replace(/\/+$/, '') + '/', src, reqOpts, finish, tryMirror);
         }
         tryMirror();
     }
@@ -762,12 +837,13 @@
         var qMatch = (u + ' ' + String(htmlContext || '')).match(/\b(2160p|4k|1440p|1080p|720p|480p|360p|lq)\b/i);
         var tag = qMatch ? qMatch[1].toLowerCase() : '';
         var rank = 50;
-        if (/(2160p|4k|1440p|1080p)/i.test(tag || u)) rank = 1;
+        if (/(2160p|4k|1440p)/i.test(tag || u)) rank = 0;
+        else if (/1080p/i.test(tag || u)) rank = 1;
         else if (!isHls && /720p/i.test(tag || u)) rank = 2;
         else if (isHls) rank = 3;
         else if (!isHls && /480p/i.test(tag || u)) rank = 4;
         else if (!isHls && /(360p|lq)/i.test(tag || u)) rank = 5;
-        return { url: u, isHls: isHls, rank: rank };
+        return { url: u, isHls: isHls, rank: rank, tag: tag };
     }
 
     function findStreams(html, pageUrl) {
@@ -791,7 +867,15 @@
         if (!list.length && found.url) list.push(classifyStream(found.url, ''));
         if (!list.length) return null;
         list.sort(function (a, b) { return a.rank - b.rank; });
-        return { url: list[0].url, candidates: list };
+
+        var cap = getTvCap();
+        var chosen = list[0];
+        if (cap === '720p') {
+            chosen = list.filter(function (x) { return x.rank >= 2; })[0] || list[0];
+        } else if (cap === 'fhd') {
+            chosen = list.filter(function (x) { return x.rank >= 1; })[0] || list[0];
+        }
+        return { url: chosen.url, candidates: list };
     }
 
     var Api = {
@@ -802,8 +886,9 @@
             }
             var cached = getCachedStream(item.page);
             if (cached) {
-                addLog('video:cache', cached.url);
-                return callback(cached);
+                var repicked = pickStream({ candidates: cached.candidates || [{ url: cached.url }], url: cached.url });
+                addLog('video:cache', repicked.url);
+                return callback(repicked);
             }
             if (isFailedVideoCached(item.page)) {
                 addLog('video:neg_cache', item.page);
@@ -811,36 +896,21 @@
             }
             addLog('video:req', (item.source || '') + ' ' + item.page);
             var src = getSource(item.source);
-            reqPage(item.page, src, { forVideo: true, noCache: true }, function (html) {
-                var found = findStreams(html, item.page);
-                var picked = pickStream(found);
+            reqPage(item.page, src, { forVideo: true, noCache: true, requireVideo: true }, function (html, mode, usedUrl, pickedStream) {
+                var picked = pickedStream || pickStream(findStreams(html, usedUrl || item.page));
                 if (picked && picked.url) {
                     setCachedStream(item.page, picked);
+                    try { sSet(K_MIRROR + src.id, new URL(usedUrl || item.page).origin); } catch (e) {}
                     addLog('video:ok', picked.url);
                     return callback(picked);
                 }
-                if (!found.iframe) {
-                    markFailedVideo(item.page);
-                    addLog('video:none', item.page);
-                    return callback(null);
-                }
-                reqPage(found.iframe, src, { forVideo: true }, function (embHtml) {
-                    var emb = pickStream(findStreams(embHtml, found.iframe));
-                    if (!emb || !emb.url) {
-                        markFailedVideo(item.page);
-                        return callback(null);
-                    }
-                    setCachedStream(item.page, emb);
-                    addLog('video:iframe', emb.url);
-                    callback(emb);
-                }, function () {
-                    markFailedVideo(item.page);
-                    callback(null);
-                });
+                markFailedVideo(item.page);
+                addLog('video:none', item.page);
+                callback(null);
             }, function (err) {
                 markFailedVideo(item.page);
                 addLog('video:fail', err);
-                callback(null, err);
+                callback(null, /AUTH_REDIRECT/i.test(String(err)) ? 'AUTH_REDIRECT' : err);
             });
         }
     };
@@ -891,24 +961,38 @@
         });
     }
 
+    function keepCardInView(cardEl, scrollEl) {
+        if (!cardEl || !cardEl.getBoundingClientRect) return;
+        var container = scrollEl || cardEl.closest('.scroll') || document.querySelector('.content .scroll');
+        if (!container || !container.getBoundingClientRect) return;
+        var cRect = container.getBoundingClientRect();
+        var elRect = cardEl.getBoundingClientRect();
+        if (elRect.bottom > cRect.bottom - 24) {
+            container.scrollTop += (elRect.bottom - cRect.bottom) + 60;
+        } else if (elRect.top < cRect.top + 24) {
+            container.scrollTop -= (cRect.top - elRect.top) + 60;
+        }
+    }
+
     function bindSmartPrefetch(comp, host, src, key) {
         var scrollEl = host.find('.scroll')[0];
         var scrollers = [scrollEl, host[0], document.querySelector('.content .scroll'), document.querySelector('.content')].filter(Boolean);
         var timer = null;
 
-        function triggerNextIfNeeded() {
+        function triggerNextIfNeeded(focusedEl) {
+            if (focusedEl) keepCardInView(focusedEl, scrollEl);
             var st = paging[key];
             if (!st || st.stopped || !st.nextUrl) return;
             var cards = host.find('.lampa-adult-grid .adult-card');
             if (!cards.length) return;
             var refEl = scrollEl || host[0];
             var scrollRect = refEl.getBoundingClientRect ? refEl.getBoundingClientRect() : { bottom: window.innerHeight };
-            var refCard = cards.get(Math.max(0, cards.length - 4));
+            var refCard = cards.get(Math.max(0, cards.length - 6));
             var lastCard = cards.get(cards.length - 1);
             var refRect = refCard.getBoundingClientRect();
             var rowHeight = Math.max(150, lastCard.getBoundingClientRect().height || 220);
 
-            if (refRect.top <= scrollRect.bottom + rowHeight * 1.5) {
+            if (refRect.top <= scrollRect.bottom + rowHeight * 1.6) {
                 if (!st.prefetch && !st.isPrefetching && !st.loading) {
                     prefetchNext(src, key);
                 }
@@ -925,8 +1009,9 @@
             }
         }
 
-        function schedule() {
-            if (!timer) timer = setTimeout(function () { timer = null; triggerNextIfNeeded(); }, 180);
+        function schedule(ev) {
+            var targetCard = ev && ev.currentTarget && ev.currentTarget.classList && ev.currentTarget.classList.contains('adult-card') ? ev.currentTarget : null;
+            if (!timer) timer = setTimeout(function () { timer = null; triggerNextIfNeeded(targetCard); }, 140);
         }
 
         scrollers.forEach(function (el) {
@@ -1051,9 +1136,19 @@
         });
     }
 
+    function showCaps() {
+        var cur = getTvCap();
+        var caps = [['auto', 'Авто-максимум (4K/FHD)'], ['fhd', 'Потолок FHD (1080p)'], ['720p', 'Потолок 720p (быстрый старт)']];
+        selectMenu('Потолок качества ТВ', caps.map(function (c) { return { title: (c[0] === cur ? '✓ ' : '') + c[1], val: c[0] }; }), function (it) {
+            sSet(K_CAP, it.val); Lampa.Select.close(); setTimeout(showSystem, 80);
+        });
+    }
+
     function showSystem() {
         var mode = sGet(K_MODE, 'auto');
+        var cap = getTvCap();
         selectMenu('Системные · ' + VERSION, [
+            { title: 'Потолок качества ТВ: ' + cap.toUpperCase(), act: 'cap' },
             { title: 'Режим соединения: ' + mode, act: 'mode' },
             { title: 'Проверить все источники', act: 'diag' },
             { title: 'Очистить кэш и маршруты', act: 'clear' },
@@ -1061,7 +1156,8 @@
         ], function (it) {
             Lampa.Select.close();
             setTimeout(function () {
-                if (it.act === 'mode') showModes();
+                if (it.act === 'cap') showCaps();
+                else if (it.act === 'mode') showModes();
                 else if (it.act === 'diag') runDiag();
                 else if (it.act === 'logs') showLogs();
                 else if (it.act === 'clear') {
@@ -1079,7 +1175,7 @@
         selectMenu('Lampa Adult · ' + VERSION, [
             { title: 'Источник: ' + src.name, subtitle: 'Выбор источника -> группы', act: 'src' },
             { title: 'Группы' + (gCount ? ' (' + gCount + ')' : ''), subtitle: src.name, act: 'grp' },
-            { title: 'Системные →', subtitle: 'Сеть, проверка, кэш, логи', act: 'sys' }
+            { title: 'Системные →', subtitle: 'Качество ТВ, сеть, проверка, кэш, логи', act: 'sys' }
         ], function (it) {
             Lampa.Select.close();
             setTimeout(function () {
@@ -1093,9 +1189,9 @@
     /* ---------------------------- INIT ---------------------------- */
 
     function injectCss() {
-        if (document.getElementById('lampa-adult-v0697b-css')) return;
+        if (document.getElementById('lampa-adult-v0698b-css')) return;
         var st = document.createElement('style');
-        st.id = 'lampa-adult-v0697b-css';
+        st.id = 'lampa-adult-v0698b-css';
         st.textContent = ''
             + '@keyframes adultShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}'
             + '.category-full.lampa-adult-grid{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(20em,1fr))!important;gap:1.15em!important;padding:1.1em!important;}'
