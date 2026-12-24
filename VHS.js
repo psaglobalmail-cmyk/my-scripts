@@ -1,21 +1,28 @@
-/* Video Home Shelf (V.H.S.) v0.0.62 */
+/* Video Home Shelf (V.H.S.) v0.0.64 */
 (function () {
     'use strict';
 
-    var VERSION = '0.0.62';
+    var VERSION = '0.0.64';
     var COMP = 'vhs_shelf';
-    var K_LOGS = 'vhs_v0062_logs';
-    var K_STYLE = 'vhs_v0062_title_style';
+    var K_LOGS = 'vhs_v0064_logs';
+    var K_STYLE = 'vhs_v0064_title_style';
+    var K_POLL = 'vhs_v0064_movie_poll';
     var CYCLE_MS = 12000;
     var FOCUS_MS = 260;
 
-    if (window.vhs_v0062_ready) return;
-    window.vhs_v0062_ready = true;
+    if (window.vhs_v0064_ready) return;
+    window.vhs_v0064_ready = true;
 
     var logs = [];
     var artCache = Object.create(null);
-    var STYLES = ['poster', 'vhs', 'minimal'];
-    var STYLE_NAMES = { poster: 'Poster', vhs: 'VHS', minimal: 'Minimal' };
+    var STYLES = ['jvc', 'vhs_ru', 'akai', 'sony', 'kodak'];
+    var STYLE_NAMES = {
+        jvc: 'JVC / Tape',
+        vhs_ru: 'Видеокассета',
+        akai: 'AKAI SQ',
+        sony: 'SONY CD',
+        kodak: 'Kodak E-240'
+    };
 
     function log(tag, msg) {
         logs.push(new Date().toISOString().slice(11, 23) + ' [' + tag + '] ' + String(msg || '').slice(0, 220));
@@ -30,9 +37,30 @@
     }
 
     function getTitleStyle() {
-        var s = 'poster';
-        try { s = Lampa.Storage.get(K_STYLE, 'poster') || 'poster'; } catch (e) {}
-        return STYLES.indexOf(s) >= 0 ? s : 'poster';
+        var s = 'jvc';
+        try { s = Lampa.Storage.get(K_STYLE, 'jvc') || 'jvc'; } catch (e) {}
+        return STYLES.indexOf(s) >= 0 ? s : 'jvc';
+    }
+
+    function getPollMap() {
+        try {
+            var m = Lampa.Storage.get(K_POLL, {});
+            return (m && typeof m === 'object') ? m : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function saveVote(movie, vote) {
+        if (!movie || !movie.id) return;
+        var map = getPollMap();
+        map[String(movie.id)] = {
+            vote: vote,
+            card: movie,
+            ts: Date.now()
+        };
+        try { Lampa.Storage.set(K_POLL, map); } catch (e) {}
+        log('poll:vote', movie.id + '=' + vote);
     }
 
     function tmdbImg(path, kind) {
@@ -40,13 +68,10 @@
         if (/^https?:\/\//i.test(path)) return path;
         var pref = '';
         try { pref = String(Lampa.Storage.get('poster_size', '') || ''); } catch (e) {}
-        var size;
         if (kind === 'poster') {
-            size = pref.indexOf('w780') >= 0 ? 'w342' : 'w500';
-        } else {
-            size = pref.indexOf('w780') >= 0 ? 'w1280' : 'original';
+            return 'https://image.tmdb.org/t/p/' + (pref.indexOf('w780') >= 0 ? 'w342' : 'w500') + path;
         }
-        return 'https://image.tmdb.org/t/p/' + size + path;
+        return 'https://image.tmdb.org/t/p/' + (pref.indexOf('w780') >= 0 ? 'w1280' : 'original') + path;
     }
 
     function errCode(err) {
@@ -104,11 +129,26 @@
         return out;
     }
 
+    function buildPollRow() {
+        var map = getPollMap();
+        var picked = [];
+        Object.keys(map).forEach(function (k) {
+            var entry = map[k];
+            if (entry && entry.card && (entry.vote === 'like' || entry.vote === 'watch')) {
+                picked.push(entry.card);
+            }
+        });
+        if (!picked.length) return null;
+        return { title: 'Твой выбор (опрос)', items: picked.slice(-20).reverse() };
+    }
+
     function loadCatalog(done) {
         var pending = 3, resNow = [], resUp = [], resTop = [];
         function finish() {
             if (--pending > 0) return;
             var rows = [];
+            var pollRow = buildPollRow();
+            if (pollRow) rows.push(pollRow);
             if (resNow.length) rows.push({ title: 'Популярное сейчас', items: resNow });
             if (resUp.length) rows.push({ title: 'Скоро', items: resUp });
             if (resTop.length) rows.push({ title: 'Высокий рейтинг', items: resTop });
@@ -157,45 +197,52 @@
     }
 
     function injectCss() {
-        if (document.getElementById('vhs-v0062-css')) return;
+        if (document.getElementById('vhs-v0064-css')) return;
         var st = document.createElement('style');
-        st.id = 'vhs-v0062-css';
+        st.id = 'vhs-v0064-css';
         st.textContent =
-            /* Прозрачный верх Lampa только внутри V.H.S. */
-            'body.vhs-active .head{background:linear-gradient(180deg,rgba(7,9,13,.62) 0%,rgba(7,9,13,0) 100%)!important;box-shadow:none!important;backdrop-filter:none!important}' +
+            'body.vhs-active .head{background:linear-gradient(180deg,rgba(7,9,13,.55) 0%,rgba(7,9,13,0) 100%)!important;box-shadow:none!important;backdrop-filter:none!important;z-index:20!important}' +
             'body.vhs-active .head__body{background:transparent!important}' +
             'body.vhs-active .scroll__content{padding:0!important}' +
 
-            '.vhs-wrap{position:relative;background:#080a0e;color:#fff;height:100vh;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding-bottom:4em;box-sizing:border-box}' +
+            '.vhs-wrap{position:relative;background:#080a0e;color:#fff;height:100vh;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding-bottom:3.5em;box-sizing:border-box}' +
             '.vhs-wrap::-webkit-scrollbar{width:6px}.vhs-wrap::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:3px}' +
 
-            '.vhs-hero{position:relative;height:78vh;min-height:420px;overflow:hidden;background:#080a0e}' +
-            '.vhs-hero__layer{position:absolute;inset:-2%;background-size:cover;background-position:center 18%;opacity:0;filter:blur(18px) contrast(1.08) saturate(1.14) brightness(1.06);transform:scale(1.06);transition:opacity 1.2s ease,filter 1.2s ease,transform 1.4s ease;will-change:opacity,filter,transform}' +
-            '.vhs-hero__layer.is-on{opacity:1;filter:blur(0px) contrast(1.08) saturate(1.14) brightness(1.06);transform:scale(1.02)}' +
-            '.vhs-hero__veil{position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(7,9,13,.92) 0%,rgba(7,9,13,.56) 26%,rgba(7,9,13,.08) 56%,rgba(7,9,13,0) 78%),linear-gradient(0deg,rgba(8,10,14,1) 0%,rgba(8,10,14,.28) 22%,rgba(8,10,14,0) 48%)}' +
+            '.vhs-bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:#080a0e}' +
+            '.vhs-bg__layer{position:absolute;inset:-3%;background-size:cover;background-position:center 18%;opacity:0;filter:blur(18px) contrast(1.08) saturate(1.14) brightness(1.06);transform:scale(1.06);transition:opacity 1.2s ease,filter 1.2s ease,transform 1.4s ease;will-change:opacity,filter,transform}' +
+            '.vhs-bg__layer.is-on{opacity:1;filter:blur(0px) contrast(1.08) saturate(1.14) brightness(1.06);transform:scale(1.02)}' +
+            '.vhs-bg__veil{position:absolute;inset:0;background:linear-gradient(90deg,rgba(7,9,13,.9) 0%,rgba(7,9,13,.52) 28%,rgba(7,9,13,.08) 58%,rgba(7,9,13,0) 80%),linear-gradient(0deg,rgba(8,10,14,1) 0%,rgba(8,10,14,.32) 26%,rgba(8,10,14,0) 56%)}' +
 
-            '.vhs-hero__info{position:relative;z-index:2;max-width:50%;padding:22vh 5% 0}' +
-            '.vhs-hero__logo{max-height:126px;max-width:100%;display:block;margin-bottom:.65em;filter:drop-shadow(0 8px 24px rgba(0,0,0,.9))}' +
+            '.vhs-hero{position:relative;z-index:2;min-height:52vh;display:flex;align-items:flex-end;padding:5.2em 5% 1.2em;box-sizing:border-box}' +
+            '.vhs-hero__info{max-width:56%}' +
+            '.vhs-hero__logo{max-height:118px;max-width:100%;display:block;margin-bottom:.55em;filter:drop-shadow(0 8px 24px rgba(0,0,0,.92))}' +
 
-            /* 3 варианта стиля заголовка */
-            '.vhs-hero__title{margin:0 0 .35em;line-height:1.05}' +
-            '.vhs-style-poster .vhs-hero__title{font-size:2.9rem;font-weight:900;text-transform:uppercase;letter-spacing:-.02em;text-shadow:0 6px 24px rgba(0,0,0,.95);display:inline-block}' +
-            '.vhs-style-poster .vhs-hero__title::after{content:"";display:block;width:64px;height:4px;background:#e50914;margin-top:.22em;border-radius:2px}' +
-            '.vhs-style-vhs .vhs-hero__title{font-size:2.6rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;border-left:5px solid #e50914;padding-left:.45em;text-shadow:0 4px 18px rgba(0,0,0,.92)}' +
-            '.vhs-style-minimal .vhs-hero__title{font-size:2.7rem;font-weight:700;letter-spacing:-.01em;background:linear-gradient(180deg,#ffffff 0%,#b8c0cc 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;filter:drop-shadow(0 4px 16px rgba(0,0,0,.85))}' +
+            /* Кассетные пресеты заголовков */
+            '.vhs-hero__title{margin:0 0 .32em;line-height:1.04;text-transform:uppercase}' +
+            '.vhs-style-jvc .vhs-hero__title{display:inline-block;font-size:2.55rem;font-weight:900;font-style:italic;letter-spacing:.03em;background:linear-gradient(105deg,#e50914 0 74%,#1b6ef3 74% 100%);color:#fff;padding:.14em .45em .14em .38em;transform:skewX(-8deg);box-shadow:0 8px 24px rgba(0,0,0,.75)}' +
+            '.vhs-style-vhs_ru .vhs-hero__title{font-size:2.6rem;font-weight:900;letter-spacing:.08em;color:#f5f7fa;border-left:6px solid #46d369;padding-left:.42em;text-shadow:0 5px 20px rgba(0,0,0,.95)}' +
+            '.vhs-style-vhs_ru .vhs-hero__title::before{content:"E-195 • КАССЕТА";display:block;font-size:.72rem;letter-spacing:.2em;color:#ffd24c;margin-bottom:.25em}' +
+            '.vhs-style-akai .vhs-hero__title{display:inline-block;font-size:2.45rem;font-weight:900;letter-spacing:.05em;color:#fff;border:3px solid #fff;padding:.12em .38em;background:rgba(0,0,0,.55);box-shadow:6px 6px 0 #e50914}' +
+            '.vhs-style-sony .vhs-hero__title{display:inline-block;font-size:2.55rem;font-weight:900;letter-spacing:.04em;color:#fff;background:#0b0d12;border-bottom:4px solid #e50914;padding:.12em .35em}' +
+            '.vhs-style-kodak .vhs-hero__title{display:inline-block;font-size:2.5rem;font-weight:900;letter-spacing:.02em;color:#111;background:#ffcf00;padding:.14em .42em;box-shadow:0 6px 0 #b81d24}' +
 
-            '.vhs-hero__meta{opacity:.95;margin-bottom:1.15em;text-shadow:0 2px 10px rgba(0,0,0,.9)}.vhs-hero__meta b{color:#46d369}' +
+            '.vhs-hero__meta{opacity:.95;margin-bottom:.9em;text-shadow:0 2px 10px rgba(0,0,0,.9)}.vhs-hero__meta b{color:#46d369}' +
             '.vhs-hero__btns{display:flex;gap:.65em;flex-wrap:wrap}' +
-            '.vhs-btn{border:0;border-radius:4px;padding:.68em 1.35em;font-weight:700;color:#fff;background:rgba(255,255,255,.2);cursor:pointer;backdrop-filter:blur(4px)}' +
+            '.vhs-btn{border:0;border-radius:4px;padding:.65em 1.25em;font-weight:700;color:#fff;background:rgba(255,255,255,.2);cursor:pointer;backdrop-filter:blur(4px)}' +
             '.vhs-btn--red{background:#e50914}.vhs-btn.focus,.vhs-btn:focus{outline:2px solid #fff}' +
 
-            '.vhs-rows{position:relative;z-index:3;margin-top:-1.8em}' +
-            '.vhs-row{padding:1.15em 5% 0}.vhs-row__title{margin:0 0 .6em;font-size:1.2rem;font-weight:700}' +
-            '.vhs-track{display:flex;gap:.75em;overflow-x:auto;overflow-y:hidden;touch-action:pan-x pan-y;scrollbar-width:none;padding:.3em 0 .6em}.vhs-track::-webkit-scrollbar{display:none}' +
-            '.vhs-card{flex:0 0 165px;border-radius:6px;overflow:hidden;background:#151922;cursor:pointer;transition:transform .16s ease}' +
-            '.vhs-card img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block}' +
-            '.vhs-card__cap{padding:.4em .5em;font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-            '.vhs-card.focus,.vhs-card:focus{outline:2px solid #fff;transform:scale(1.05)}';
+            '.vhs-rows{position:relative;z-index:3;margin-top:.2em}' +
+            '.vhs-row{padding:.75em 0 .25em}' +
+            '.vhs-row__title{margin:0 0 .5em;padding:0 5%;font-size:1.15rem;font-weight:700;text-shadow:0 2px 8px rgba(0,0,0,.85)}' +
+            '.vhs-track{display:flex;gap:.85em;overflow-x:auto;overflow-y:visible;touch-action:pan-x pan-y;scrollbar-width:none;padding:.55em 5% 1.1em}' +
+            '.vhs-track::-webkit-scrollbar{display:none}' +
+
+            '.vhs-card{flex:0 0 162px;cursor:pointer;background:transparent}' +
+            '.vhs-card__thumb{border-radius:6px;overflow:hidden;background:rgba(21,25,34,.55);transition:transform .18s ease,box-shadow .18s ease;transform-origin:center bottom}' +
+            '.vhs-card__thumb img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block}' +
+            '.vhs-card__cap{padding:.45em .1em 0;font-size:.82rem;line-height:1.25;color:rgba(255,255,255,.86);background:transparent;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+            '.vhs-card.focus .vhs-card__thumb,.vhs-card:hover .vhs-card__thumb,.vhs-card:focus .vhs-card__thumb{transform:scale(1.06);box-shadow:0 0 0 2px #fff,0 12px 24px rgba(0,0,0,.65)}' +
+            '.vhs-card.focus .vhs-card__cap,.vhs-card:hover .vhs-card__cap{color:#fff}';
         document.head.appendChild(st);
     }
 
@@ -203,7 +250,7 @@
         var root = document.createElement('div');
         root.className = 'vhs-wrap vhs-style-' + getTitleStyle();
         var pool = [], idx = 0, current = null, alive = true;
-        var layers = [], activeLayer = 0, cycleTimer = null, focusTimer = null, rowsBox = null;
+        var layers = [], activeLayer = 0, cycleTimer = null, focusTimer = null, rowsBox = null, bgBox = null;
 
         function stopCycle() {
             if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
@@ -264,16 +311,61 @@
             });
         }
 
+        function openMoviePoll() {
+            if (!current) return;
+            stopCycle();
+            var m = current;
+            var map = getPollMap();
+            var prev = (map[String(m.id)] && map[String(m.id)].vote) || 'нет';
+            var title = (m.title || m.name || 'Фильм') + ' (сейчас: ' + prev + ')';
+            Lampa.Select.show({
+                title: title,
+                items: [
+                    { title: 'Зашло / Смотрел', vote: 'like' },
+                    { title: 'В список (позже)', vote: 'watch' },
+                    { title: 'Мимо', vote: 'skip' },
+                    { title: 'Сбросить голос', vote: 'clear' }
+                ],
+                onSelect: function (item) {
+                    if (item.vote === 'clear') {
+                        var curMap = getPollMap();
+                        delete curMap[String(m.id)];
+                        try { Lampa.Storage.set(K_POLL, curMap); } catch (e) {}
+                    } else {
+                        saveVote(m, item.vote);
+                    }
+                    Lampa.Noty.show('Опрос сохранён');
+                    Lampa.Controller.toggle('content');
+                    startCycle();
+                },
+                onBack: function () {
+                    Lampa.Controller.toggle('content');
+                    startCycle();
+                }
+            });
+        }
+
         function addRow(title, list) {
             if (!list || !list.length) return;
             var row = document.createElement('div');
             row.className = 'vhs-row';
             row.innerHTML = '<h2 class="vhs-row__title">' + esc(title) + '</h2><div class="vhs-track"></div>';
             var track = row.querySelector('.vhs-track');
+
+            track.addEventListener('wheel', function (e) {
+                if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+                if (e.shiftKey && e.deltaY) {
+                    track.scrollLeft += e.deltaY;
+                    e.preventDefault();
+                }
+            }, { passive: false });
+
             list.slice(0, 20).forEach(function (m) {
                 var card = document.createElement('div');
                 card.className = 'vhs-card selector';
-                card.innerHTML = '<img loading="lazy" src="' + tmdbImg(m.poster_path || m.backdrop_path, 'poster') + '" alt=""><div class="vhs-card__cap">' + esc(m.title || m.name || '') + '</div>';
+                card.innerHTML =
+                    '<div class="vhs-card__thumb"><img loading="lazy" src="' + tmdbImg(m.poster_path || m.backdrop_path, 'poster') + '" alt=""></div>' +
+                    '<div class="vhs-card__cap">' + esc(m.title || m.name || '') + '</div>';
                 var onPick = function () {
                     clearTimeout(focusTimer);
                     stopCycle();
@@ -293,25 +385,32 @@
             rowsBox.appendChild(row);
         }
 
+        function syncBgVisibility(on) {
+            if (!bgBox) return;
+            bgBox.style.display = on ? '' : 'none';
+        }
+
         this.create = function () {
             injectCss();
             var curStyle = getTitleStyle();
             root.innerHTML =
-                '<div class="vhs-hero">' +
-                '<div class="vhs-hero__layer"></div><div class="vhs-hero__layer"></div>' +
-                '<div class="vhs-hero__veil"></div><div class="vhs-hero__info">' +
+                '<div class="vhs-bg"><div class="vhs-bg__layer"></div><div class="vhs-bg__layer"></div><div class="vhs-bg__veil"></div></div>' +
+                '<div class="vhs-hero"><div class="vhs-hero__info">' +
                 '<div class="vhs-hero__head"></div><div class="vhs-hero__meta"></div><div class="vhs-hero__btns">' +
                 '<button class="vhs-btn vhs-btn--red selector" data-a="open">&#9654; Открыть</button>' +
                 '<button class="vhs-btn selector" data-a="tr">Трейлер</button>' +
+                '<button class="vhs-btn selector" data-a="poll">Опрос</button>' +
                 '<button class="vhs-btn selector" data-a="style">Стиль: ' + STYLE_NAMES[curStyle] + '</button>' +
                 '<button class="vhs-btn selector" data-a="logs">Логи</button>' +
                 '</div></div></div><div class="vhs-rows"></div>';
 
-            layers = [].slice.call(root.querySelectorAll('.vhs-hero__layer'));
+            bgBox = root.querySelector('.vhs-bg');
+            layers = [].slice.call(root.querySelectorAll('.vhs-bg__layer'));
             rowsBox = root.querySelector('.vhs-rows');
 
             root.querySelector('[data-a="open"]').onclick = function () { if (current) openCard(current); };
             root.querySelector('[data-a="tr"]').onclick = function () { if (current) openTrailer(current); };
+            root.querySelector('[data-a="poll"]').onclick = openMoviePoll;
             root.querySelector('[data-a="style"]').onclick = function () {
                 var c = getTitleStyle();
                 var next = STYLES[(STYLES.indexOf(c) + 1) % STYLES.length];
@@ -344,49 +443,7 @@
 
         this.start = function () {
             document.body.classList.add('vhs-active');
+            syncBgVisibility(true);
             Lampa.Controller.add('content', {
                 toggle: function () { Lampa.Controller.collectionSet(root); Lampa.Controller.collectionFocus(root.querySelector('.selector') || false, root); },
-                left: function () { Navigator.canmove('left') ? Navigator.move('left') : Lampa.Controller.toggle('menu'); },
-                right: function () { if (Navigator.canmove('right')) Navigator.move('right'); },
-                up: function () { Navigator.canmove('up') ? Navigator.move('up') : Lampa.Controller.toggle('head'); },
-                down: function () { if (Navigator.canmove('down')) Navigator.move('down'); },
-                back: function () { Lampa.Activity.backward(); }
-            });
-            Lampa.Controller.toggle('content');
-            startCycle();
-        };
-        this.pause = function () {
-            stopCycle();
-            document.body.classList.remove('vhs-active');
-        };
-        this.stop = function () {
-            stopCycle();
-            document.body.classList.remove('vhs-active');
-        };
-        this.render = function () { return root; };
-        this.destroy = function () {
-            alive = false;
-            stopCycle();
-            clearTimeout(focusTimer);
-            document.body.classList.remove('vhs-active');
-            root.remove();
-        };
-    }
-
-    function addMenu() {
-        if (!window.$) return;
-        var list = $('.menu .menu__list').eq(0);
-        if (!list.length || list.find('.vhs-menu').length) return;
-        var li = $('<li class="menu__item selector vhs-menu"><div class="menu__ico"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/></svg></div><div class="menu__text">V.H.S.</div></li>');
-        li.on('hover:enter', function () { Lampa.Activity.push({ url: '', title: 'V.H.S.', component: COMP }); });
-        list.append(li);
-    }
-
-    function init() {
-        if (Lampa.Component && Lampa.Component.add && !Lampa.Component.get(COMP)) Lampa.Component.add(COMP, ShelfComponent);
-        addMenu();
-        log('init', VERSION);
-    }
-
-    if (window.Lampa) (window.appready ? init() : Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') init(); }));
-})();
+                left: function
