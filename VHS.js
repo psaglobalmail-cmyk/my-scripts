@@ -1,18 +1,66 @@
 (function () {
     'use strict';
 
-    var VHS = {
-        ver: '0.0.73',
-        componentName: 'vhs_v0073',
-        calibIds: [693134, 872585, 346698, 533535, 496243, 157336, 603692, 569094, 603, 694],
-        themes: ['cassette', 'cartridge', 'mono'],
-        keys: {
-            profile: 'vhs_v0073_profile',
-            poll: 'vhs_v0073_poll',
-            rt: 'vhs_v0073_rt',
-            theme: 'vhs_v0073_theme'
-        }
+    var VER = '0.0.75';
+    var COMP_ID = 'vhs_v0075';
+    var LOG_KEY = 'vhs_v0075_logs';
+    var MAX_LOGS = 200;
+
+    var CALIB_IDS = [693134, 872585, 346698, 533535, 496243, 157336, 603692, 569094, 603, 694];
+    var THEMES = ['cassette', 'cartridge', 'mono'];
+
+    var KEYS = {
+        profile: 'vhs_v0075_profile',
+        poll: 'vhs_v0075_poll',
+        rt: 'vhs_v0075_rt',
+        theme: 'vhs_v0075_theme'
     };
+
+    var registry = [];
+    var logs = [];
+    var shared = {
+        watchedIds: {},
+        lampaMinutes: 0,
+        lampaCount: 0,
+        profile: null,
+        poll: null,
+        rtCache: null,
+        theme: 'cassette',
+        refreshHud: null
+    };
+
+    function nowTime() {
+        var d = new Date();
+        var p = function (n) { return ('0' + n).slice(-2); };
+        return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    }
+
+    function safeStr(v) {
+        try {
+            if (typeof v === 'string') return v.slice(0, 300);
+            return JSON.stringify(v).slice(0, 300);
+        } catch (e) {
+            return String(v);
+        }
+    }
+
+    function pushLog(level, block, msg, meta) {
+        var entry = {
+            t: nowTime(),
+            lvl: level || 'INFO',
+            blk: block || 'core',
+            msg: String(msg || ''),
+            meta: meta === undefined ? '' : safeStr(meta)
+        };
+        logs.push(entry);
+        if (logs.length > MAX_LOGS) logs = logs.slice(-MAX_LOGS);
+        try { localStorage.setItem(LOG_KEY, JSON.stringify(logs)); } catch (e) {}
+
+        var line = '[VHS ' + VER + '][' + entry.t + '][' + entry.lvl + '][' + entry.blk + '] ' + entry.msg;
+        if (level === 'ERR') console.error(line, meta || '');
+        else if (level === 'WARN') console.warn(line, meta || '');
+        else console.log(line, meta || '');
+    }
 
     function storageGet(key, fallback) {
         try {
@@ -41,6 +89,31 @@
         return ('00000000' + v).slice(-8);
     }
 
+    function copyTextSafe(text, onDone) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { if (onDone) onDone(true); }).catch(function () {
+                fallbackCopy(text, onDone);
+            });
+        } else {
+            fallbackCopy(text, onDone);
+        }
+    }
+
+    function fallbackCopy(text, onDone) {
+        try {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.cssText = 'position:fixed;opacity:0;left:-9999px;';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+            if (onDone) onDone(true);
+        } catch (e) {
+            if (onDone) onDone(false);
+        }
+    }
+
     function getEra(card) {
         var y = parseInt(((card && (card.release_date || card.first_air_date)) || '').slice(0, 4), 10);
         if (!y) return 'unknown';
@@ -49,8 +122,9 @@
 
     function createProfile() {
         return {
+            schema: 1,
             id: 'vhs_' + Math.random().toString(36).slice(2, 10),
-            created_at: Date.now(),
+            updated_at: Date.now(),
             swipes: 0,
             yes_count: 0,
             no_count: 0,
@@ -59,24 +133,23 @@
         };
     }
 
-    function exportProfile(profile, poll) {
-        var payload = JSON.stringify({ v: VHS.ver, profile: profile, poll: poll });
-        return btoa(unescape(encodeURIComponent(payload)));
+    function exportCode(profile, poll) {
+        var raw = JSON.stringify({ v: VER, profile: profile, poll: poll });
+        return btoa(unescape(encodeURIComponent(raw)));
     }
 
-    function importProfile(code) {
-        var json = decodeURIComponent(escape(atob(code.trim())));
-        var parsed = JSON.parse(json);
-        if (!parsed || !parsed.profile) throw new Error('Invalid profile');
+    function importCode(code) {
+        var raw = decodeURIComponent(escape(atob(code.trim())));
+        var parsed = JSON.parse(raw);
+        if (!parsed || !parsed.profile) throw new Error('Invalid profile code');
         return {
             profile: Object.assign(createProfile(), parsed.profile),
-            poll: parsed.poll || {}
+            poll: parsed.poll && typeof parsed.poll === 'object' ? parsed.poll : {}
         };
     }
 
-    function updateTasteVector(profile, card, vote) {
-        var isYes = vote === 'yes';
-        var delta = isYes ? 1 : -0.35;
+    function updateVector(profile, card, vote) {
+        var delta = vote === 'yes' ? 1 : -0.35;
         profile.genres = profile.genres || {};
         profile.eras = profile.eras || {};
 
@@ -87,16 +160,16 @@
         var era = getEra(card);
         profile.eras[era] = Math.max(-4, Math.min(8, (profile.eras[era] || 0) + delta * 0.7));
         profile.swipes = (profile.swipes || 0) + 1;
-        if (isYes) profile.yes_count = (profile.yes_count || 0) + 1;
+        if (vote === 'yes') profile.yes_count = (profile.yes_count || 0) + 1;
         else profile.no_count = (profile.no_count || 0) + 1;
-
-        return profile;
+        profile.updated_at = Date.now();
     }
 
-    function rankCandidates(profile, items, seenIds) {
-        var seen = seenIds || {};
+    function rankCandidates(items, profile, poll, watchedIds) {
+        var seen = poll || {};
+        var watched = watchedIds || {};
         return (items || [])
-            .filter(function (c) { return c && c.id && !seen[c.id]; })
+            .filter(function (c) { return c && c.id && !seen[c.id] && !watched[String(c.id)]; })
             .map(function (c) {
                 var score = 0;
                 (c.genre_ids || []).forEach(function (g) {
@@ -111,152 +184,10 @@
             .map(function (x) { return x.card; });
     }
 
-    function collectLampaMinutesExtended(poll, rtCache) {
-        var lampaMinutes = 0;
-        var lampaCount = 0;
-        var seenMovieIds = {};
-        var keyRx = /timecode|file_view|history|viewed|watched|times|last_time|online_watched_last/i;
-
-        try {
-            Object.keys(localStorage || {}).forEach(function (k) {
-                if (!keyRx.test(k)) return;
-                var raw = localStorage.getItem(k);
-                if (!raw || raw.length > 250000) return;
-                var data = JSON.parse(raw);
-                if (!data || typeof data !== 'object') return;
-                Object.keys(data).forEach(function (id) {
-                    var entry = data[id];
-                    if (!entry || seenMovieIds[String(id)]) return;
-                    var sec = Number(entry.time || entry.position || entry.last_time || 0);
-                    var dur = Number(entry.duration || 0);
-                    var done = entry.percent >= 85 || (dur > 0 && sec / dur >= 0.85);
-                    if (done && dur > 0) {
-                        lampaMinutes += Math.round(dur / 60);
-                        lampaCount++;
-                        seenMovieIds[String(id)] = true;
-                    }
-                });
-            });
-        } catch (e) {}
-
-        var swipeMinutes = 0;
-        var swipeCount = 0;
-        Object.keys(poll || {}).forEach(function (id) {
-            if (poll[id] === 'yes' && !seenMovieIds[String(id)]) {
-                var rt = Number((rtCache && rtCache[id]) || 0);
-                if (rt > 0) {
-                    swipeMinutes += rt;
-                    swipeCount++;
-                }
-            }
-        });
-
-        var totalMinutes = lampaMinutes + swipeMinutes;
-        return {
-            totalMinutes: totalMinutes,
-            lampaMinutes: lampaMinutes,
-            swipeMinutes: swipeMinutes,
-            lampaCount: lampaCount,
-            swipeCount: swipeCount,
-            pts: totalMinutes + Object.keys(poll || {}).length * 15
-        };
-    }
-
-    function ensureDendyFont(enabled) {
-        var id = 'vhs-dendy-font-css';
-        var el = document.getElementById(id);
-        if (!enabled) {
-            if (el) el.remove();
-            return;
-        }
-        if (el) return;
-        try {
-            var link = document.createElement('link');
-            link.id = id;
-            link.rel = 'stylesheet';
-            link.href = 'https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap';
-            document.head.appendChild(link);
-        } catch (e) {}
-    }
-
-    function injectStyles() {
-        if (document.getElementById('vhs-v0073-style')) return;
-        var style = document.createElement('style');
-        style.id = 'vhs-v0073-style';
-        style.textContent = [
-            '.vhs-root[data-vhs-theme="cassette"]{--vhs-bg:#0d1016;--vhs-panel:#161b26;--vhs-fg:#f2f5f8;--vhs-accent:#ff2a3c;--vhs-hud-fg:#ffe600;--vhs-border:#ff2a3c;}',
-            '.vhs-root[data-vhs-theme="cartridge"]{--vhs-bg:#1a1915;--vhs-panel:#f4d03f;--vhs-fg:#141519;--vhs-accent:#141519;--vhs-hud-fg:#141519;--vhs-border:#141519;}',
-            '.vhs-root[data-vhs-theme="mono"]{--vhs-bg:#111;--vhs-panel:#1c1c1c;--vhs-fg:#e6e6e6;--vhs-accent:#9aa5b1;--vhs-hud-fg:#e6e6e6;--vhs-border:#666;}',
-            '.vhs-root{background:var(--vhs-bg);color:var(--vhs-fg);min-height:100%;padding:16px;position:relative;}',
-            '.vhs-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;}',
-            '.vhs-btn{background:var(--vhs-panel);color:var(--vhs-fg);border:2px solid var(--vhs-border);padding:6px 10px;cursor:pointer;font-weight:700;}',
-            '.vhs-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;}',
-            '.vhs-card{background:var(--vhs-panel);border:2px solid var(--vhs-border);overflow:hidden;position:relative;}',
-            '.vhs-card img{width:100%;aspect-ratio:2/3;object-fit:cover;display:block;}',
-            '.vhs-hud{position:fixed;top:64px;right:18px;z-index:50;display:flex;gap:12px;padding:7px 11px;background:var(--vhs-panel);border:2px solid var(--vhs-border);box-shadow:3px 3px 0 rgba(0,0,0,.85);cursor:pointer;}',
-            '.vhs-hud__col{display:flex;flex-direction:column;gap:2px;}',
-            '.vhs-hud__lbl{font-size:9px;opacity:.8;}',
-            '.vhs-hud__num{font-family:"Press Start 2P",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;text-transform:uppercase;letter-spacing:1.5px;font-size:11px;line-height:1.2;color:var(--vhs-hud-fg);}',
-            '.vhs-modal{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.82);display:flex;align-items:center;justify-content:center;padding:16px;}',
-            '.vhs-swipe-box{width:min(380px,100%);background:var(--vhs-panel);color:var(--vhs-fg);border:3px solid var(--vhs-border);padding:14px;box-shadow:6px 6px 0 #000;transition:transform .18s ease;}',
-            '.vhs-swipe-box[data-swipe-hint="yes"]{outline:3px solid #22c55e;}',
-            '.vhs-swipe-box[data-swipe-hint="no"]{outline:3px solid #ef4444;}',
-            '.vhs-swipe-actions{display:flex;justify-content:space-between;gap:10px;margin-top:12px;}'
-        ].join('');
-        document.head.appendChild(style);
-    }
-
-    function bindCardSwipe(cardEl, onVote) {
-        if (!cardEl) return;
-        var startX = 0;
-        var currentX = 0;
-        var dragging = false;
-        var threshold = 90;
-
-        cardEl.style.touchAction = 'pan-y';
-
-        cardEl.addEventListener('pointerdown', function (e) {
-            if (e.target && e.target.closest('button')) return;
-            dragging = true;
-            startX = e.clientX;
-            currentX = 0;
-            cardEl.style.transition = 'none';
-            if (cardEl.setPointerCapture) {
-                try { cardEl.setPointerCapture(e.pointerId); } catch (err) {}
-            }
-        });
-
-        cardEl.addEventListener('pointermove', function (e) {
-            if (!dragging) return;
-            currentX = e.clientX - startX;
-            var rot = Math.max(-14, Math.min(14, currentX * 0.08));
-            cardEl.style.transform = 'translateX(' + currentX + 'px) rotate(' + rot + 'deg)';
-            cardEl.dataset.swipeHint = currentX > 35 ? 'yes' : (currentX < -35 ? 'no' : '');
-        });
-
-        function finishDrag() {
-            if (!dragging) return;
-            dragging = false;
-            cardEl.style.transition = 'transform .18s ease';
-            if (currentX >= threshold) {
-                cardEl.style.transform = 'translateX(260px) rotate(14deg)';
-                setTimeout(function () { onVote('yes'); }, 120);
-            } else if (currentX <= -threshold) {
-                cardEl.style.transform = 'translateX(-260px) rotate(-14deg)';
-                setTimeout(function () { onVote('no'); }, 120);
-            } else {
-                cardEl.style.transform = '';
-                delete cardEl.dataset.swipeHint;
-            }
-        }
-
-        cardEl.addEventListener('pointerup', finishDrag);
-        cardEl.addEventListener('pointercancel', finishDrag);
-    }
-
     function getCatalogPool() {
-        var pool = window.__vhs_catalog_pool;
-        if (Array.isArray(pool) && pool.length) return pool;
+        if (Array.isArray(window.__vhs_catalog_pool) && window.__vhs_catalog_pool.length) {
+            return window.__vhs_catalog_pool;
+        }
         try {
             if (window.Lampa && Lampa.Arrays && Array.isArray(Lampa.Arrays.movies)) {
                 return Lampa.Arrays.movies;
@@ -265,287 +196,502 @@
         return [];
     }
 
-    function mountController(container, catalogProvider) {
-        injectStyles();
+    function registerBlock(name, mountFn) {
+        registry.push({ name: name, mount: mountFn, destroy: null });
+        pushLog('INFO', 'registry', 'registered: ' + name);
+    }
 
-        var profile = Object.assign(createProfile(), storageGet(VHS.keys.profile, {}));
-        var poll = storageGet(VHS.keys.poll, {});
-        var rtCache = storageGet(VHS.keys.rt, {});
-        var theme = storageGet(VHS.keys.theme, 'cassette');
-        if (VHS.themes.indexOf(theme) === -1) theme = 'cassette';
+    function injectStyles() {
+        if (document.getElementById('vhs-v0075-css')) return;
+        var st = document.createElement('style');
+        st.id = 'vhs-v0075-css';
+        st.textContent = [
+            '.vhs-root[data-vhs-theme="cassette"]{--bg:#0d1016;--panel:#161b26;--fg:#f2f5f8;--accent:#ff2a3c;--hud:#ffe600;--border:#ff2a3c;}',
+            '.vhs-root[data-vhs-theme="cartridge"]{--bg:#1a1915;--panel:#f4d03f;--fg:#141519;--accent:#141519;--hud:#141519;--border:#141519;}',
+            '.vhs-root[data-vhs-theme="mono"]{--bg:#111;--panel:#1c1c1c;--fg:#e6e6e6;--accent:#9aa5b1;--hud:#e6e6e6;--border:#666;}',
+            '.vhs-root{background:var(--bg);color:var(--fg);min-height:100%;padding:16px;box-sizing:border-box;}',
+            '.vhs-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;}',
+            '.vhs-btn{background:var(--panel);color:var(--fg);border:2px solid var(--border);padding:7px 11px;cursor:pointer;font-weight:700;}',
+            '.vhs-hud{display:flex;gap:14px;padding:7px 12px;background:var(--panel);border:2px solid var(--border);box-shadow:3px 3px 0 rgba(0,0,0,.8);cursor:pointer;}',
+            '.vhs-hud__col{display:flex;flex-direction:column;gap:2px;}',
+            '.vhs-hud__lbl{font-size:9px;opacity:.8;}',
+            '.vhs-hud__num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:1.5px;font-size:12px;color:var(--hud);}',
+            '.vhs-box{background:var(--panel);color:var(--fg);border:2px solid var(--border);padding:14px;margin-top:12px;}',
+            '.vhs-swipe-card{max-width:380px;margin:12px auto;background:var(--panel);color:var(--fg);border:3px solid var(--border);padding:14px;box-shadow:6px 6px 0 #000;transition:transform .18s ease;}',
+            '.vhs-swipe-card[data-hint="yes"]{outline:3px solid #22c55e;}',
+            '.vhs-swipe-card[data-hint="no"]{outline:3px solid #ef4444;}',
+            '.vhs-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}',
+            '.vhs-log{margin-top:12px;border:1px solid #444;background:#0b0d12;color:#d7dde8;padding:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px;}'
+        ].join('');
+        document.head.appendChild(st);
+    }
 
-        var historyStack = [];
-        var batchIndex = 0;
-        var batchCount = 0;
-        var trainingDone = false;
-        var activeModal = null;
+    // Блок 1: мост чтения истории Lampa (только чтение, без зависимости от синка)
+    registerBlock('sync_bridge', function () {
+        var mins = 0;
+        var cnt = 0;
+        var watched = {};
+        var rx = /timecode|file_view|history|viewed|watched|times|last_time|online_watched_last/i;
 
-        container.classList.add('vhs-root');
-        container.setAttribute('data-vhs-theme', theme);
-        ensureDendyFont(true);
-
-        var hud = document.createElement('div');
-        hud.className = 'vhs-hud';
-        container.appendChild(hud);
-
-        function renderHud() {
-            var stats = collectLampaMinutesExtended(poll, rtCache);
-            hud.innerHTML =
-                '<div class="vhs-hud__col"><span class="vhs-hud__lbl">MIN</span><span class="vhs-hud__num">' + pad8(stats.totalMinutes) + '</span></div>' +
-                '<div class="vhs-hud__col"><span class="vhs-hud__lbl">PTS</span><span class="vhs-hud__num">' + pad8(stats.pts) + '</span></div>';
-            hud.onclick = function () {
-                alert(
-                    'Lampa метки: ' + stats.lampaMinutes + ' мин (' + stats.lampaCount + ')\n' +
-                    'Свайпы YES (кэш runtime): ' + stats.swipeMinutes + ' мин (' + stats.swipeCount + ')\n' +
-                    'Очки: ' + stats.pts
-                );
-            };
+        try {
+            Object.keys(localStorage || {}).forEach(function (k) {
+                if (!rx.test(k)) return;
+                var raw = localStorage.getItem(k);
+                if (!raw || raw.length > 250000) return;
+                var data = JSON.parse(raw);
+                if (!data || typeof data !== 'object') return;
+                Object.keys(data).forEach(function (id) {
+                    var e = data[id];
+                    if (!e || watched[String(id)]) return;
+                    var sec = Number(e.time || e.position || e.last_time || 0);
+                    var dur = Number(e.duration || 0);
+                    if (dur > 0 && (e.percent >= 85 || sec / dur >= 0.85)) {
+                        mins += Math.round(dur / 60);
+                        cnt++;
+                        watched[String(id)] = true;
+                    }
+                });
+            });
+        } catch (err) {
+            pushLog('WARN', 'sync_bridge', 'storage scan skipped', err.message || err);
         }
 
-        function setTheme(next) {
-            theme = next;
-            container.setAttribute('data-vhs-theme', theme);
-            storageSet(VHS.keys.theme, theme);
+        shared.watchedIds = watched;
+        shared.lampaMinutes = mins;
+        shared.lampaCount = cnt;
+        pushLog('INFO', 'sync_bridge', 'watched loaded: ' + cnt + ' (' + mins + ' min)');
+        return {};
+    });
+
+    // Блок 2: тема и HUD
+    registerBlock('theme_hud', function (slot) {
+        var root = slot.parentNode;
+        var savedTheme = storageGet(KEYS.theme, 'cassette');
+        shared.theme = THEMES.indexOf(savedTheme) !== -1 ? savedTheme : 'cassette';
+        root.setAttribute('data-vhs-theme', shared.theme);
+
+        var detailHost = document.createElement('div');
+        var hudEl = document.createElement('div');
+        hudEl.className = 'vhs-hud';
+
+        function calcStats() {
+            var swipeMin = 0;
+            var swipeCnt = 0;
+            var poll = shared.poll || {};
+            var rt = shared.rtCache || {};
+            Object.keys(poll).forEach(function (id) {
+                if (poll[id] === 'yes' && !shared.watchedIds[String(id)] && rt[id]) {
+                    swipeMin += Number(rt[id]) || 0;
+                    swipeCnt++;
+                }
+            });
+            var totalMin = shared.lampaMinutes + swipeMin;
+            var pts = totalMin + Object.keys(poll).length * 15;
+            return { totalMin: totalMin, swipeMin: swipeMin, swipeCnt: swipeCnt, pts: pts };
+        }
+
+        function paint() {
+            var s = calcStats();
+            hudEl.innerHTML =
+                '<div class="vhs-hud__col"><span class="vhs-hud__lbl">MIN</span><span class="vhs-hud__num">' + pad8(s.totalMin) + '</span></div>' +
+                '<div class="vhs-hud__col"><span class="vhs-hud__lbl">PTS</span><span class="vhs-hud__num">' + pad8(s.pts) + '</span></div>';
+        }
+
+        hudEl.onclick = function () {
+            var s = calcStats();
+            detailHost.innerHTML = detailHost.firstChild ? '' :
+                '<div class="vhs-box">Lampa: ' + shared.lampaMinutes + ' мин (' + shared.lampaCount + ') · ' +
+                'Свайпы YES: ' + s.swipeMin + ' мин (' + s.swipeCnt + ') · Очки: ' + s.pts + '</div>';
+        };
+
+        var themeBtn = document.createElement('button');
+        themeBtn.type = 'button';
+        themeBtn.className = 'vhs-btn';
+        themeBtn.textContent = 'Стиль: ' + shared.theme;
+        themeBtn.onclick = function () {
+            var next = THEMES[(THEMES.indexOf(shared.theme) + 1) % THEMES.length];
+            shared.theme = next;
+            root.setAttribute('data-vhs-theme', next);
+            storageSet(KEYS.theme, next);
+            themeBtn.textContent = 'Стиль: ' + next;
+            pushLog('INFO', 'theme_hud', 'theme -> ' + next);
+        };
+
+        slot.appendChild(themeBtn);
+        slot.appendChild(hudEl);
+        slot.appendChild(detailHost);
+        shared.refreshHud = paint;
+        paint();
+
+        return { destroy: function () { shared.refreshHud = null; } };
+    });
+
+    // Блок 3: свайп-подборщик и перенос профиля
+    registerBlock('swipe_picker', function (slot) {
+        shared.profile = Object.assign(createProfile(), storageGet(KEYS.profile, {}));
+        shared.poll = storageGet(KEYS.poll, {});
+        shared.rtCache = storageGet(KEYS.rt, {});
+
+        var history = [];
+        var batch = [];
+        var idx = 0;
+        var batchNum = 0;
+        var trained = false;
+        var mode = 'idle'; // idle | swipe | sync
+        var statusMsg = '';
+
+        var host = document.createElement('div');
+        slot.appendChild(host);
+
+        function saveAll() {
+            storageSet(KEYS.profile, shared.profile);
+            storageSet(KEYS.poll, shared.poll);
+            storageSet(KEYS.rt, shared.rtCache);
+            if (typeof shared.refreshHud === 'function') shared.refreshHud();
         }
 
         function buildBatch() {
-            if (!trainingDone) return [{ _training: true, title: 'ТРЕНИРОВКА: ← НЕТ | ДА →' }];
-            var all = (typeof catalogProvider === 'function' ? catalogProvider() : getCatalogPool()) || [];
-            if (batchCount === 0) {
+            if (!trained) return [{ _training: true }];
+            var pool = getCatalogPool();
+            if (batchNum === 0) {
                 var byId = {};
-                all.forEach(function (c) { if (c && c.id) byId[c.id] = c; });
-                return VHS.calibIds.map(function (id) {
+                pool.forEach(function (c) { if (c && c.id) byId[c.id] = c; });
+                return CALIB_IDS.map(function (id) {
                     return byId[id] || { id: id, title: 'TMDB #' + id, genre_ids: [] };
                 });
             }
-            return rankCandidates(profile, all, poll).slice(0, 10);
+            return rankCandidates(pool, shared.profile, shared.poll, shared.watchedIds).slice(0, 10);
         }
 
-        function closeModal() {
-            if (!activeModal) return;
-            if (typeof activeModal._cleanup === 'function') activeModal._cleanup();
-            activeModal.remove();
-            activeModal = null;
+        function bindSwipe(el, onVote) {
+            if (!el) return;
+            var startX = 0, dx = 0, active = false;
+            el.style.touchAction = 'pan-y';
+            el.addEventListener('pointerdown', function (e) {
+                if (e.target && e.target.closest('button')) return;
+                active = true;
+                startX = e.clientX;
+                dx = 0;
+                el.style.transition = 'none';
+            });
+            el.addEventListener('pointermove', function (e) {
+                if (!active) return;
+                dx = e.clientX - startX;
+                var rot = Math.max(-14, Math.min(14, dx * 0.08));
+                el.style.transform = 'translateX(' + dx + 'px) rotate(' + rot + 'deg)';
+                el.setAttribute('data-hint', dx > 35 ? 'yes' : (dx < -35 ? 'no' : ''));
+            });
+            function end() {
+                if (!active) return;
+                active = false;
+                el.style.transition = 'transform .18s ease';
+                if (dx >= 90) {
+                    el.style.transform = 'translateX(240px) rotate(12deg)';
+                    setTimeout(function () { onVote('yes'); }, 120);
+                } else if (dx <= -90) {
+                    el.style.transform = 'translateX(-240px) rotate(-12deg)';
+                    setTimeout(function () { onVote('no'); }, 120);
+                } else {
+                    el.style.transform = '';
+                    el.removeAttribute('data-hint');
+                }
+            }
+            el.addEventListener('pointerup', end);
+            el.addEventListener('pointercancel', end);
         }
 
-        function openSwipeModal() {
-            closeModal();
-            var batch = buildBatch();
-            batchIndex = 0;
+        function render() {
+            host.innerHTML = '';
 
-            var backdrop = document.createElement('div');
-            backdrop.className = 'vhs-modal';
-            activeModal = backdrop;
+            var bar = document.createElement('div');
+            bar.className = 'vhs-row';
+            bar.innerHTML =
+                '<button type="button" class="vhs-btn" data-act="start">Свайп-опрос</button>' +
+                '<button type="button" class="vhs-btn" data-act="sync">Профиль / Код</button>';
+            bar.querySelector('[data-act="start"]').onclick = function () {
+                mode = 'swipe';
+                batch = buildBatch();
+                idx = 0;
+                render();
+            };
+            bar.querySelector('[data-act="sync"]').onclick = function () {
+                mode = mode === 'sync' ? 'idle' : 'sync';
+                render();
+            };
+            host.appendChild(bar);
 
-            function undoLast() {
-                var last = historyStack.pop();
-                if (!last) return false;
-                if (last.prevVote) poll[last.card.id] = last.prevVote;
-                else delete poll[last.card.id];
-                storageSet(VHS.keys.poll, poll);
-                renderHud();
-                return true;
+            if (statusMsg) {
+                var st = document.createElement('div');
+                st.className = 'vhs-box';
+                st.textContent = statusMsg;
+                host.appendChild(st);
             }
 
-            function renderStep() {
-                if (batchIndex >= batch.length) {
-                    batchCount++;
-                    backdrop.innerHTML =
-                        '<div class="vhs-swipe-box">' +
-                        '<h3>Пачка #' + batchCount + ' завершена</h3>' +
-                        '<p>Продолжить свайп с учётом профиля?</p>' +
-                        '<div class="vhs-swipe-actions">' +
-                        '<button class="vhs-btn" id="vhs-stop">← Завершить</button>' +
-                        '<button class="vhs-btn" id="vhs-back">Откат</button>' +
-                        '<button class="vhs-btn" id="vhs-more">Продолжить →</button>' +
-                        '</div></div>';
-                    backdrop.querySelector('#vhs-stop').onclick = closeModal;
-                    backdrop.querySelector('#vhs-back').onclick = function () {
-                        undoLast();
-                        batchIndex = Math.max(0, batch.length - 1);
-                        renderStep();
-                    };
-                    backdrop.querySelector('#vhs-more').onclick = function () {
-                        batch = buildBatch();
-                        batchIndex = 0;
-                        renderStep();
-                    };
-                    return;
-                }
-
-                var card = batch[batchIndex];
-                if (card._training) {
-                    backdrop.innerHTML =
-                        '<div class="vhs-swipe-box">' +
-                        '<h3>Карточка 0 — Проверка</h3>' +
-                        '<p>Свайпни влево/вправо или нажми кнопку. В профиль не пишется.</p>' +
-                        '<div class="vhs-swipe-actions">' +
-                        '<button class="vhs-btn" id="t-no">← Нет</button>' +
-                        '<button class="vhs-btn" id="t-yes">Да →</button>' +
-                        '</div></div>';
-                    var finishTrain = function () {
-                        trainingDone = true;
-                        batch = buildBatch();
-                        batchIndex = 0;
-                        renderStep();
-                    };
-                    backdrop.querySelector('#t-no').onclick = finishTrain;
-                    backdrop.querySelector('#t-yes').onclick = finishTrain;
-                    bindCardSwipe(backdrop.querySelector('.vhs-swipe-box'), function () { finishTrain(); });
-                    return;
-                }
-
-                var poster = card.poster_path ? ('https://image.tmdb.org/t/p/w342' + card.poster_path) : '';
-                backdrop.innerHTML =
-                    '<div class="vhs-swipe-box">' +
-                    '<div style="font-size:12px;opacity:.8;">' + (batchIndex + 1) + ' / ' + batch.length + '</div>' +
-                    (poster ? '<img src="' + poster + '" style="width:100%;max-height:320px;object-fit:cover;margin:8px 0;">' : '') +
-                    '<h3 style="margin:4px 0;">' + (card.title || card.name || '') + '</h3>' +
-                    '<div class="vhs-swipe-actions">' +
-                    '<button class="vhs-btn" id="s-no">← Нет</button>' +
-                    '<button class="vhs-btn" id="s-back">Назад</button>' +
-                    '<button class="vhs-btn" id="s-yes">Да →</button>' +
-                    '</div></div>';
-
-                var vote = function (dir) {
-                    var prevVote = poll[card.id];
-                    historyStack.push({ card: card, prevVote: prevVote });
-                    poll[card.id] = dir;
-                    if (card.runtime) rtCache[card.id] = card.runtime;
-                    updateTasteVector(profile, card, dir);
-                    storageSet(VHS.keys.poll, poll);
-                    storageSet(VHS.keys.profile, profile);
-                    storageSet(VHS.keys.rt, rtCache);
-                    renderHud();
-                    batchIndex++;
-                    renderStep();
+            if (mode === 'sync') {
+                var code = exportCode(shared.profile, shared.poll);
+                var box = document.createElement('div');
+                box.className = 'vhs-box';
+                box.innerHTML =
+                    '<div>Профиль: <b>' + shared.profile.id + '</b> · Свайпов: ' + (shared.profile.swipes || 0) + '</div>' +
+                    '<textarea id="vhs-code" rows="4" style="width:100%;margin-top:8px;box-sizing:border-box;">' + code + '</textarea>' +
+                    '<div class="vhs-row">' +
+                    '<button type="button" class="vhs-btn" id="vhs-copy">Копировать</button>' +
+                    '<button type="button" class="vhs-btn" id="vhs-apply">Импортировать из поля</button>' +
+                    '</div>';
+                box.querySelector('#vhs-copy').onclick = function () {
+                    copyTextSafe(box.querySelector('#vhs-code').value, function (ok) {
+                        statusMsg = ok ? 'Код скопирован' : 'Выдели код вручную';
+                        render();
+                    });
                 };
-
-                backdrop.querySelector('#s-no').onclick = function () { vote('no'); };
-                backdrop.querySelector('#s-yes').onclick = function () { vote('yes'); };
-                backdrop.querySelector('#s-back').onclick = function () {
-                    if (undoLast() && batchIndex > 0) batchIndex--;
-                    renderStep();
+                box.querySelector('#vhs-apply').onclick = function () {
+                    try {
+                        var imp = importCode(box.querySelector('#vhs-code').value);
+                        shared.profile = imp.profile;
+                        shared.poll = imp.poll;
+                        saveAll();
+                        statusMsg = 'Профиль импортирован';
+                        pushLog('INFO', 'swipe_picker', 'imported profile ' + shared.profile.id);
+                    } catch (err) {
+                        statusMsg = 'Некорректный код профиля';
+                        pushLog('WARN', 'swipe_picker', 'import failed', err.message || err);
+                    }
+                    render();
                 };
-                bindCardSwipe(backdrop.querySelector('.vhs-swipe-box'), vote);
+                host.appendChild(box);
+                return;
             }
 
-            function onKey(e) {
-                if (e.key === 'ArrowLeft') {
-                    var noBtn = backdrop.querySelector('#s-no, #t-no');
-                    if (noBtn) noBtn.click();
-                } else if (e.key === 'ArrowRight') {
-                    var yesBtn = backdrop.querySelector('#s-yes, #t-yes');
-                    if (yesBtn) yesBtn.click();
-                } else if (e.key === 'Escape') {
-                    closeModal();
-                }
+            if (mode !== 'swipe') return;
+
+            if (idx >= batch.length) {
+                batchNum++;
+                var endCard = document.createElement('div');
+                endCard.className = 'vhs-swipe-card';
+                endCard.innerHTML =
+                    '<h3>Пачка #' + batchNum + ' завершена</h3>' +
+                    '<p>Продолжить подбор с учётом профиля?</p>' +
+                    '<div class="vhs-row">' +
+                    '<button type="button" class="vhs-btn" id="e-stop">Закрыть</button>' +
+                    '<button type="button" class="vhs-btn" id="e-more">Продолжить →</button>' +
+                    '</div>';
+                endCard.querySelector('#e-stop').onclick = function () { mode = 'idle'; render(); };
+                endCard.querySelector('#e-more').onclick = function () {
+                    batch = buildBatch();
+                    idx = 0;
+                    render();
+                };
+                host.appendChild(endCard);
+                return;
             }
 
-            document.addEventListener('keydown', onKey);
-            backdrop._cleanup = function () { document.removeEventListener('keydown', onKey); };
-            document.body.appendChild(backdrop);
-            renderStep();
+            var card = batch[idx];
+            var el = document.createElement('div');
+            el.className = 'vhs-swipe-card';
+
+            if (card._training) {
+                el.innerHTML =
+                    '<h3>Карточка 0 — Проверка</h3>' +
+                    '<p>Свайпни влево/вправо или нажми кнопку. В профиль не пишется.</p>' +
+                    '<div class="vhs-row">' +
+                    '<button type="button" class="vhs-btn" id="t-no">← Нет</button>' +
+                    '<button type="button" class="vhs-btn" id="t-yes">Да →</button>' +
+                    '</div>';
+                var finishTrain = function () {
+                    trained = true;
+                    batch = buildBatch();
+                    idx = 0;
+                    render();
+                };
+                el.querySelector('#t-no').onclick = finishTrain;
+                el.querySelector('#t-yes').onclick = finishTrain;
+                bindSwipe(el, finishTrain);
+                host.appendChild(el);
+                return;
+            }
+
+            var poster = card.poster_path ? ('https://image.tmdb.org/t/p/w342' + card.poster_path) : '';
+            el.innerHTML =
+                '<div style="font-size:12px;opacity:.8;">' + (idx + 1) + ' / ' + batch.length + '</div>' +
+                (poster ? '<img src="' + poster + '" style="width:100%;max-height:300px;object-fit:cover;margin:8px 0;">' : '') +
+                '<h3 style="margin:4px 0;">' + (card.title || card.name || '') + '</h3>' +
+                '<div class="vhs-row">' +
+                '<button type="button" class="vhs-btn" id="s-no">← Нет</button>' +
+                '<button type="button" class="vhs-btn" id="s-back">Назад</button>' +
+                '<button type="button" class="vhs-btn" id="s-yes">Да →</button>' +
+                '</div>';
+
+            var vote = function (dir) {
+                var prev = shared.poll[card.id];
+                history.push({ card: card, prev: prev });
+                shared.poll[card.id] = dir;
+                if (card.runtime) shared.rtCache[card.id] = card.runtime;
+                updateVector(shared.profile, card, dir);
+                saveAll();
+                idx++;
+                render();
+            };
+
+            el.querySelector('#s-no').onclick = function () { vote('no'); };
+            el.querySelector('#s-yes').onclick = function () { vote('yes'); };
+            el.querySelector('#s-back').onclick = function () {
+                var last = history.pop();
+                if (!last) return;
+                if (last.prev) shared.poll[last.card.id] = last.prev;
+                else delete shared.poll[last.card.id];
+                saveAll();
+                if (idx > 0) idx--;
+                render();
+            };
+            bindSwipe(el, vote);
+            host.appendChild(el);
         }
 
-        var bar = document.createElement('div');
-        bar.className = 'vhs-bar';
-        bar.innerHTML =
-            '<button class="vhs-btn" id="vhs-open-swipe">Свайп-опрос</button>' +
-            '<button class="vhs-btn" id="vhs-theme-btn">Стиль: ' + theme + '</button>' +
-            '<button class="vhs-btn" id="vhs-export">Экспорт</button>' +
-            '<button class="vhs-btn" id="vhs-import">Импорт</button>';
-        container.insertBefore(bar, hud);
+        render();
+        return {};
+    });
 
-        bar.querySelector('#vhs-open-swipe').onclick = openSwipeModal;
-        bar.querySelector('#vhs-theme-btn').onclick = function () {
-            var next = VHS.themes[(VHS.themes.indexOf(theme) + 1) % VHS.themes.length];
-            setTheme(next);
-            this.textContent = 'Стиль: ' + next;
+    function renderLogs(host, filterLvl) {
+        var list = logs.filter(function (x) {
+            return !filterLvl || filterLvl === 'ALL' || x.lvl === filterLvl;
+        });
+        var text = list.map(function (x) {
+            return x.t + ' [' + x.lvl + '] [' + x.blk + '] ' + x.msg + (x.meta ? ' | ' + x.meta : '');
+        }).join('\n');
+
+        host.innerHTML = '';
+        var box = document.createElement('div');
+        box.className = 'vhs-log';
+        box.innerHTML =
+            '<div class="vhs-row" style="margin-top:0;margin-bottom:8px;">' +
+            '<button type="button" class="vhs-btn" data-f="ALL">ALL (' + logs.length + ')</button>' +
+            '<button type="button" class="vhs-btn" data-f="WARN">WARN</button>' +
+            '<button type="button" class="vhs-btn" data-f="ERR">ERR</button>' +
+            '<button type="button" class="vhs-btn" data-act="copy">Копировать</button>' +
+            '<button type="button" class="vhs-btn" data-act="clear">Очистить</button>' +
+            '</div>' +
+            '<pre style="max-height:220px;overflow:auto;margin:0;white-space:pre-wrap;word-break:break-word;">' + (text || 'Логов пока нет') + '</pre>';
+
+        box.querySelectorAll('[data-f]').forEach(function (b) {
+            b.onclick = function () { renderLogs(host, b.getAttribute('data-f')); };
+        });
+        box.querySelector('[data-act="copy"]').onclick = function () {
+            copyTextSafe(text, function () { pushLog('INFO', 'logs', 'copied ' + list.length); });
         };
-        bar.querySelector('#vhs-export').onclick = function () {
-            prompt('Скопируй код профиля:', exportProfile(profile, poll));
+        box.querySelector('[data-act="clear"]').onclick = function () {
+            logs = [];
+            try { localStorage.removeItem(LOG_KEY); } catch (e) {}
+            renderLogs(host, filterLvl || 'ALL');
         };
-        bar.querySelector('#vhs-import').onclick = function () {
-            var code = prompt('Вставь код профиля:');
-            if (!code) return;
+        host.appendChild(box);
+    }
+
+    function mountCore(container) {
+        injectStyles();
+        container.innerHTML = '';
+        container.classList.add('vhs-root');
+
+        var top = document.createElement('div');
+        top.className = 'vhs-top';
+        top.innerHTML = '<div><b>V.H.S. ' + VER + '</b> · модульное ядро</div>';
+
+        var slotsWrap = document.createElement('div');
+        slotsWrap.className = 'vhs-row';
+
+        var bodyWrap = document.createElement('div');
+        var logHost = document.createElement('div');
+
+        var logBtn = document.createElement('button');
+        logBtn.type = 'button';
+        logBtn.className = 'vhs-btn';
+        logBtn.textContent = 'Логи';
+        logBtn.onclick = function () {
+            if (logHost.firstChild) logHost.innerHTML = '';
+            else renderLogs(logHost, 'ALL');
+        };
+        top.appendChild(logBtn);
+
+        container.appendChild(top);
+        container.appendChild(slotsWrap);
+        container.appendChild(bodyWrap);
+        container.appendChild(logHost);
+
+        registry.forEach(function (blk) {
+            var slot = document.createElement('div');
+            var target = blk.name === 'theme_hud' ? slotsWrap : bodyWrap;
+            target.appendChild(slot);
             try {
-                var imported = importProfile(code);
-                profile = imported.profile;
-                poll = imported.poll;
-                storageSet(VHS.keys.profile, profile);
-                storageSet(VHS.keys.poll, poll);
-                renderHud();
-            } catch (e) {
-                alert('Некорректный код профиля');
+                var api = blk.mount(slot);
+                blk.destroy = api && typeof api.destroy === 'function' ? api.destroy : null;
+                pushLog('INFO', blk.name, 'mounted');
+            } catch (err) {
+                pushLog('ERR', blk.name, 'mount failed', err && (err.stack || err.message || err));
+                slot.innerHTML = '<div class="vhs-box">Блок "' + blk.name + '" отключён (см. Логи)</div>';
             }
-        };
-
-        renderHud();
+        });
 
         return {
             destroy: function () {
-                closeModal();
-                if (hud && hud.parentNode) hud.remove();
+                registry.forEach(function (blk) {
+                    if (!blk.destroy) return;
+                    try { blk.destroy(); } catch (err) { pushLog('WARN', blk.name, 'destroy failed', err.message || err); }
+                });
             }
         };
     }
 
-    function registerVhsComponent() {
-        if (!window.Lampa || !Lampa.Component || typeof Lampa.Component.add !== 'function') return;
-        if (Lampa.Component.get && Lampa.Component.get(VHS.componentName)) return;
-
-        function VhsComponent() {
-            var root = document.createElement('div');
-            var ctrl = null;
-
-            this.create = function () {
-                ctrl = mountController(root, getCatalogPool);
-                return root;
-            };
-            this.start = function () {};
-            this.pause = function () {};
-            this.stop = function () {};
-            this.render = function () { return root; };
-            this.destroy = function () {
-                if (ctrl && typeof ctrl.destroy === 'function') ctrl.destroy();
-                root.innerHTML = '';
-            };
+    function registerLampa() {
+        try {
+            if (window.Lampa && Lampa.Component && typeof Lampa.Component.add === 'function') {
+                if (!Lampa.Component.get || !Lampa.Component.get(COMP_ID)) {
+                    Lampa.Component.add(COMP_ID, function () {
+                        var root = document.createElement('div');
+                        var inst = null;
+                        this.create = function () { inst = mountCore(root); return root; };
+                        this.render = function () { return root; };
+                        this.start = function () {};
+                        this.pause = function () {};
+                        this.stop = function () {};
+                        this.destroy = function () { if (inst && inst.destroy) inst.destroy(); root.innerHTML = ''; };
+                    });
+                    pushLog('INFO', 'core', 'component registered: ' + COMP_ID);
+                }
+            }
+        } catch (err) {
+            pushLog('ERR', 'core', 'component register failed', err.message || err);
         }
-
-        Lampa.Component.add(VHS.componentName, VhsComponent);
-    }
-
-    function registerVhsMenu() {
-        if (!window.Lampa || !Lampa.Menu || typeof Lampa.Menu.add !== 'function') return;
-        if (window.__vhs_menu_added_v0073) return;
-        window.__vhs_menu_added_v0073 = true;
 
         try {
-            Lampa.Menu.add({
-                title: 'V.H.S.',
-                component: VHS.componentName,
-                icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><rect x="2" y="5" width="20" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>'
-            });
-        } catch (e) {
-            window.__vhs_menu_added_v0073 = false;
+            if (window.Lampa && Lampa.Menu && typeof Lampa.Menu.add === 'function' && !window.__vhs_menu_v0075) {
+                window.__vhs_menu_v0075 = true;
+                Lampa.Menu.add({ title: 'V.H.S.', component: COMP_ID });
+                pushLog('INFO', 'menu', 'added to sidebar');
+            }
+        } catch (err) {
+            window.__vhs_menu_v0075 = false;
+            pushLog('ERR', 'menu', 'sidebar add failed', err.message || err);
         }
     }
 
-    function init() {
-        registerVhsComponent();
-        registerVhsMenu();
-    }
+    window.addEventListener('error', function (e) {
+        if (e && e.filename && e.filename.indexOf('vhs') === -1) return;
+        pushLog('ERR', 'window', e.message || 'error', (e.filename || '') + ':' + (e.lineno || ''));
+    });
 
-    window.VHS_V0073 = { mount: mountController, ver: VHS.ver };
+    window.VHS_CORE = {
+        ver: VER,
+        registerBlock: registerBlock,
+        log: pushLog,
+        mount: mountCore
+    };
 
     if (window.appready) {
-        init();
+        registerLampa();
     } else if (window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === 'function') {
-        Lampa.Listener.follow('app', function (e) {
-            if (e && e.type === 'ready') init();
+        Lampa.Listener.follow('app', function (ev) {
+            if (ev && ev.type === 'ready') registerLampa();
         });
     } else {
-        setTimeout(init, 500);
+        setTimeout(registerLampa, 500);
     }
 })();
