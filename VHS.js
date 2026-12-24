@@ -1,23 +1,40 @@
+/*
+ * V.H.S. v0.0.79 — CHANGELOG (только актуальное)
+ * [CURRENT 0.0.79] Кнопка «О релизе» с актуальными вехами; без мелких костылей.
+ * [FIX     0.0.78] Регистрация в меню Lampa + onSelect (Lampa.Activity.push) и повтор.
+ * [FEAT    0.0.75] Блочное ядро, мост Lampa, 3 темы, HUD (MIN/PTS), свайп + вектор.
+ * [CORE    0.0.74] Песочница блоков и кольцевой буфер бортового журнала.
+ */
 (function () {
     'use strict';
 
-    var VER = '0.0.75';
-    var COMP_ID = 'vhs_v0075';
-    var LOG_KEY = 'vhs_v0075_logs';
+    var VER = '0.0.79';
+    var COMP_ID = 'vhs_v0079';
+    var MENU_FLAG = '__vhs_menu_added_v0079';
+    var LOG_KEY = 'vhs_v0079_logs';
     var MAX_LOGS = 200;
+
+    var RELEASE_NOTES = [
+        { ver: '0.0.79', tag: 'CURRENT', text: 'Кнопка «О релизе» с актуальными вехами, вычищены второстепенные правки' },
+        { ver: '0.0.78', tag: 'FIX',     text: 'Пункт меню + onSelect (Lampa.Activity.push) и повтор проверки сайдбара' },
+        { ver: '0.0.75', tag: 'FEAT',    text: 'Ядро, свайп-подборщик, вектор, экспорт/импорт и HUD' },
+        { ver: '0.0.74', tag: 'CORE',    text: 'Изоляция блоков и бортовой журнал без alert/prompt' }
+    ];
 
     var CALIB_IDS = [693134, 872585, 346698, 533535, 496243, 157336, 603692, 569094, 603, 694];
     var THEMES = ['cassette', 'cartridge', 'mono'];
 
     var KEYS = {
-        profile: 'vhs_v0075_profile',
-        poll: 'vhs_v0075_poll',
-        rt: 'vhs_v0075_rt',
-        theme: 'vhs_v0075_theme'
+        profile: 'vhs_v0079_profile',
+        poll: 'vhs_v0079_poll',
+        rt: 'vhs_v0079_rt',
+        theme: 'vhs_v0079_theme'
     };
 
     var registry = [];
     var logs = [];
+    var menuTimer = null;
+
     var shared = {
         watchedIds: {},
         lampaMinutes: 0,
@@ -91,9 +108,10 @@
 
     function copyTextSafe(text, onDone) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () { if (onDone) onDone(true); }).catch(function () {
-                fallbackCopy(text, onDone);
-            });
+            navigator.clipboard.writeText(text).then(
+                function () { if (onDone) onDone(true); },
+                function () { fallbackCopy(text, onDone); }
+            );
         } else {
             fallbackCopy(text, onDone);
         }
@@ -202,9 +220,9 @@
     }
 
     function injectStyles() {
-        if (document.getElementById('vhs-v0075-css')) return;
+        if (document.getElementById('vhs-v0079-css')) return;
         var st = document.createElement('style');
-        st.id = 'vhs-v0075-css';
+        st.id = 'vhs-v0079-css';
         st.textContent = [
             '.vhs-root[data-vhs-theme="cassette"]{--bg:#0d1016;--panel:#161b26;--fg:#f2f5f8;--accent:#ff2a3c;--hud:#ffe600;--border:#ff2a3c;}',
             '.vhs-root[data-vhs-theme="cartridge"]{--bg:#1a1915;--panel:#f4d03f;--fg:#141519;--accent:#141519;--hud:#141519;--border:#141519;}',
@@ -226,7 +244,6 @@
         document.head.appendChild(st);
     }
 
-    // Блок 1: мост чтения истории Lampa (только чтение, без зависимости от синка)
     registerBlock('sync_bridge', function () {
         var mins = 0;
         var cnt = 0;
@@ -263,7 +280,6 @@
         return {};
     });
 
-    // Блок 2: тема и HUD
     registerBlock('theme_hud', function (slot) {
         var root = slot.parentNode;
         var savedTheme = storageGet(KEYS.theme, 'cassette');
@@ -326,7 +342,6 @@
         return { destroy: function () { shared.refreshHud = null; } };
     });
 
-    // Блок 3: свайп-подборщик и перенос профиля
     registerBlock('swipe_picker', function (slot) {
         shared.profile = Object.assign(createProfile(), storageGet(KEYS.profile, {}));
         shared.poll = storageGet(KEYS.poll, {});
@@ -337,7 +352,7 @@
         var idx = 0;
         var batchNum = 0;
         var trained = false;
-        var mode = 'idle'; // idle | swipe | sync
+        var mode = 'idle';
         var statusMsg = '';
 
         var host = document.createElement('div');
@@ -586,6 +601,13 @@
         host.appendChild(box);
     }
 
+    function renderReleaseNotes(host) {
+        var rows = RELEASE_NOTES.map(function (r) {
+            return '<div><b>[' + r.tag + ' ' + r.ver + ']</b> ' + r.text + '</div>';
+        }).join('');
+        host.innerHTML = '<div class="vhs-box">' + rows + '</div>';
+    }
+
     function mountCore(container) {
         injectStyles();
         container.innerHTML = '';
@@ -595,26 +617,52 @@
         top.className = 'vhs-top';
         top.innerHTML = '<div><b>V.H.S. ' + VER + '</b> · модульное ядро</div>';
 
+        var actions = document.createElement('div');
+        actions.className = 'vhs-row';
+        actions.style.marginTop = '0';
+
         var slotsWrap = document.createElement('div');
         slotsWrap.className = 'vhs-row';
 
         var bodyWrap = document.createElement('div');
-        var logHost = document.createElement('div');
+        var panelHost = document.createElement('div');
+
+        var notesBtn = document.createElement('button');
+        notesBtn.type = 'button';
+        notesBtn.className = 'vhs-btn';
+        notesBtn.textContent = 'О релизе';
+        notesBtn.onclick = function () {
+            if (panelHost.getAttribute('data-panel') === 'notes') {
+                panelHost.innerHTML = '';
+                panelHost.removeAttribute('data-panel');
+            } else {
+                panelHost.setAttribute('data-panel', 'notes');
+                renderReleaseNotes(panelHost);
+            }
+        };
 
         var logBtn = document.createElement('button');
         logBtn.type = 'button';
         logBtn.className = 'vhs-btn';
         logBtn.textContent = 'Логи';
         logBtn.onclick = function () {
-            if (logHost.firstChild) logHost.innerHTML = '';
-            else renderLogs(logHost, 'ALL');
+            if (panelHost.getAttribute('data-panel') === 'logs') {
+                panelHost.innerHTML = '';
+                panelHost.removeAttribute('data-panel');
+            } else {
+                panelHost.setAttribute('data-panel', 'logs');
+                renderLogs(panelHost, 'ALL');
+            }
         };
-        top.appendChild(logBtn);
+
+        actions.appendChild(notesBtn);
+        actions.appendChild(logBtn);
+        top.appendChild(actions);
 
         container.appendChild(top);
         container.appendChild(slotsWrap);
         container.appendChild(bodyWrap);
-        container.appendChild(logHost);
+        container.appendChild(panelHost);
 
         registry.forEach(function (blk) {
             var slot = document.createElement('div');
@@ -640,37 +688,94 @@
         };
     }
 
-    function registerLampa() {
+    function openVhsActivity() {
         try {
-            if (window.Lampa && Lampa.Component && typeof Lampa.Component.add === 'function') {
-                if (!Lampa.Component.get || !Lampa.Component.get(COMP_ID)) {
-                    Lampa.Component.add(COMP_ID, function () {
-                        var root = document.createElement('div');
-                        var inst = null;
-                        this.create = function () { inst = mountCore(root); return root; };
-                        this.render = function () { return root; };
-                        this.start = function () {};
-                        this.pause = function () {};
-                        this.stop = function () {};
-                        this.destroy = function () { if (inst && inst.destroy) inst.destroy(); root.innerHTML = ''; };
-                    });
-                    pushLog('INFO', 'core', 'component registered: ' + COMP_ID);
-                }
+            if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.push === 'function') {
+                Lampa.Activity.push({
+                    url: '',
+                    title: 'V.H.S.',
+                    component: COMP_ID,
+                    page: 1
+                });
+                return;
             }
+        } catch (err) {
+            pushLog('ERR', 'menu', 'activity push failed', err.message || err);
+        }
+    }
+
+    function registerComponentOnce() {
+        try {
+            if (!window.Lampa || !Lampa.Component || typeof Lampa.Component.add !== 'function') return false;
+            if (!Lampa.Component.get || !Lampa.Component.get(COMP_ID)) {
+                Lampa.Component.add(COMP_ID, function () {
+                    var root = document.createElement('div');
+                    var inst = null;
+                    this.create = function () { inst = mountCore(root); return root; };
+                    this.render = function () { return root; };
+                    this.start = function () {};
+                    this.pause = function () {};
+                    this.stop = function () {};
+                    this.destroy = function () { if (inst && inst.destroy) inst.destroy(); root.innerHTML = ''; };
+                });
+                pushLog('INFO', 'core', 'component registered: ' + COMP_ID);
+            }
+            return true;
         } catch (err) {
             pushLog('ERR', 'core', 'component register failed', err.message || err);
+            return false;
         }
+    }
+
+    function hasMenuItem() {
+        try {
+            var items = document.querySelectorAll('.menu .menu__item');
+            for (var i = 0; i < items.length; i++) {
+                if ((items[i].textContent || '').trim() === 'V.H.S.') return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
+    function registerMenuOnce() {
+        if (hasMenuItem()) {
+            window[MENU_FLAG] = true;
+            return true;
+        }
+        if (!window.Lampa || !Lampa.Menu || typeof Lampa.Menu.add !== 'function') return false;
+        if (window[MENU_FLAG]) return true;
 
         try {
-            if (window.Lampa && Lampa.Menu && typeof Lampa.Menu.add === 'function' && !window.__vhs_menu_v0075) {
-                window.__vhs_menu_v0075 = true;
-                Lampa.Menu.add({ title: 'V.H.S.', component: COMP_ID });
-                pushLog('INFO', 'menu', 'added to sidebar');
-            }
+            window[MENU_FLAG] = true;
+            Lampa.Menu.add({
+                title: 'V.H.S.',
+                component: COMP_ID,
+                icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>',
+                onSelect: openVhsActivity
+            });
+            pushLog('INFO', 'menu', 'added to sidebar');
+            return true;
         } catch (err) {
-            window.__vhs_menu_v0075 = false;
+            window[MENU_FLAG] = false;
             pushLog('ERR', 'menu', 'sidebar add failed', err.message || err);
+            return false;
         }
+    }
+
+    function bootstrap() {
+        registerComponentOnce();
+        registerMenuOnce();
+
+        if (menuTimer) clearInterval(menuTimer);
+        var ticks = 0;
+        menuTimer = setInterval(function () {
+            ticks++;
+            registerComponentOnce();
+            if (hasMenuItem() || ticks >= 25) {
+                clearInterval(menuTimer);
+                menuTimer = null;
+            }
+        }, 400);
     }
 
     window.addEventListener('error', function (e) {
@@ -680,18 +785,21 @@
 
     window.VHS_CORE = {
         ver: VER,
+        componentId: COMP_ID,
         registerBlock: registerBlock,
         log: pushLog,
-        mount: mountCore
+        mount: mountCore,
+        open: openVhsActivity
     };
 
     if (window.appready) {
-        registerLampa();
+        bootstrap();
     } else if (window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === 'function') {
         Lampa.Listener.follow('app', function (ev) {
-            if (ev && ev.type === 'ready') registerLampa();
+            if (ev && ev.type === 'ready') bootstrap();
         });
+        setTimeout(bootstrap, 1200);
     } else {
-        setTimeout(registerLampa, 500);
+        setTimeout(bootstrap, 500);
     }
 })();
