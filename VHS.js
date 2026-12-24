@@ -1,34 +1,36 @@
 /*
- * V.H.S. v0.0.82 — CHANGELOG (только актуальное)
- * [CURRENT 0.0.82] Вкладка «Системное» (код профиля, логи, релиз); подгрузка карточек/постеров; защита от двойного mount.
+ * V.H.S. v0.0.84 — CHANGELOG (только актуальное)
+ * [CURRENT 0.0.84] Фикс фона оболочки поверх .activity__body/.scroll__body; защита от старых CSS-слоёв.
+ * [FIX     0.0.83] Возвращены фон, красные и прозрачные кнопки; полное название везде кроме меню; метаданные в «Системном».
+ * [FIX     0.0.82] Вкладка «Системное» (код, логи, релиз); догрузка каталога для постеров и свайпов.
  * [FIX     0.0.81] HUD: один счётчик POINTS справа вверху; фильтр пустых Script error.
- * [FIX     0.0.80] DOM-вставка в боковое меню при отсутствии Lampa.Menu.add + хук Menu.ready.
- * [FEAT    0.0.75] Блочное ядро, мост Lampa, 3 темы, свайп + вектор.
  */
 (function () {
     'use strict';
 
-    var VER = '0.0.82';
-    var COMP_ID = 'vhs_v0082';
-    var MENU_FLAG = '__vhs_menu_added_v0082';
-    var LOG_KEY = 'vhs_v0082_logs';
+    var VER = '0.0.84';
+    var MENU_LABEL = 'V.H.S.';
+    var FULL_TITLE = 'Видеокассеты и Архив';
+    var COMP_ID = 'vhs_v0084';
+    var MENU_FLAG = '__vhs_menu_added_v0084';
+    var LOG_KEY = 'vhs_v0084_logs';
     var MAX_LOGS = 200;
 
     var RELEASE_NOTES = [
-        { ver: '0.0.82', tag: 'CURRENT', text: 'Системное (код, логи, релиз) вынесено в отдельную вкладку; догрузка каталога для постеров и свайпов' },
-        { ver: '0.0.81', tag: 'FIX',     text: 'Один счётчик POINTS справа вверху, фильтр пустых Script error' },
-        { ver: '0.0.80', tag: 'FIX',     text: 'DOM-вставка в боковое меню при отсутствии Lampa.Menu.add' },
-        { ver: '0.0.75', tag: 'FEAT',    text: 'Ядро, свайп-подборщик, вектор и 3 темы' }
+        { ver: '0.0.84', tag: 'CURRENT', text: FULL_TITLE + ' — фон закреплён на контейнере активности, чистка старых CSS-слоёв' },
+        { ver: '0.0.83', tag: 'FIX',     text: 'Возвращены фон, красные и прозрачные кнопки; метаданные в «Системном»' },
+        { ver: '0.0.82', tag: 'FIX',     text: 'Вкладка «Системное» (профиль/код, логи, релиз); подгрузка постеров' },
+        { ver: '0.0.81', tag: 'FIX',     text: 'Счётчик POINTS справа вверху, фильтр пустых Script error' }
     ];
 
     var CALIB_IDS = [693134, 872585, 346698, 533535, 496243, 157336, 603692, 569094, 603, 694];
     var THEMES = ['cassette', 'cartridge', 'mono'];
 
     var KEYS = {
-        profile: 'vhs_v0082_profile',
-        poll: 'vhs_v0082_poll',
-        rt: 'vhs_v0082_rt',
-        theme: 'vhs_v0082_theme'
+        profile: 'vhs_v0084_profile',
+        poll: 'vhs_v0084_poll',
+        rt: 'vhs_v0084_rt',
+        theme: 'vhs_v0084_theme'
     };
 
     var registry = [];
@@ -245,31 +247,39 @@
     }
 
     function injectStyles() {
-        if (document.getElementById('vhs-v0082-css')) return;
+        ['vhs-v0082-css', 'vhs-v0083-css'].forEach(function (id) {
+            var old = document.getElementById(id);
+            if (old) old.remove();
+        });
+        if (document.getElementById('vhs-v0084-css')) return;
+
         var st = document.createElement('style');
-        st.id = 'vhs-v0082-css';
+        st.id = 'vhs-v0084-css';
         st.textContent = [
-            '.vhs-root[data-vhs-theme="cassette"]{--bg:#0d1016;--panel:#161b26;--fg:#f2f5f8;--accent:#ff2a3c;--hud:#ffe600;--border:#ff2a3c;}',
-            '.vhs-root[data-vhs-theme="cartridge"]{--bg:#1a1915;--panel:#f4d03f;--fg:#141519;--accent:#141519;--hud:#141519;--border:#141519;}',
-            '.vhs-root[data-vhs-theme="mono"]{--bg:#111;--panel:#1c1c1c;--fg:#e6e6e6;--accent:#9aa5b1;--hud:#e6e6e6;--border:#666;}',
-            '.vhs-root{background:var(--bg);color:var(--fg);min-height:100%;padding:16px;box-sizing:border-box;}',
-            '.vhs-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px;}',
-            '.vhs-top__left{display:flex;flex-direction:column;gap:8px;}',
+            '.vhs-root[data-vhs-theme="cassette"]{--vhs-bg:radial-gradient(circle at 20% 0%,#2a1018 0%,#0d1016 55%,#07090d 100%);--vhs-panel:rgba(20,24,36,.82);--vhs-fg:#f4f7fb;--vhs-accent:#e11d38;--vhs-accent-hover:#ff2a48;--vhs-hud:#ffe600;--vhs-border:rgba(255,42,60,.65);}',
+            '.vhs-root[data-vhs-theme="cartridge"]{--vhs-bg:radial-gradient(circle at 50% 0%,#3a3112 0%,#181611 65%,#0d0c09 100%);--vhs-panel:rgba(244,208,63,.92);--vhs-fg:#141519;--vhs-accent:#c81e32;--vhs-accent-hover:#e11d38;--vhs-hud:#141519;--vhs-border:#141519;}',
+            '.vhs-root[data-vhs-theme="mono"]{--vhs-bg:radial-gradient(circle at 50% 0%,#262a30 0%,#101215 70%,#090a0c 100%);--vhs-panel:rgba(28,30,36,.82);--vhs-fg:#e6e8ec;--vhs-accent:#9aa5b1;--vhs-accent-hover:#b6c0cc;--vhs-hud:#e6e8ec;--vhs-border:rgba(154,165,177,.55);}',
+            '.activity__body:has(.vhs-root),.scroll__body:has(.vhs-root){background:transparent !important;}',
+            '.vhs-root{position:relative;z-index:1;background:var(--vhs-bg) !important;color:var(--vhs-fg) !important;min-height:100vh !important;padding:18px !important;box-sizing:border-box !important;background-image:var(--vhs-bg),repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0,rgba(255,255,255,.025) 1px,transparent 1px,transparent 3px) !important;}',
+            '.vhs-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;}',
+            '.vhs-top__left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
             '.vhs-top__right{margin-left:auto;display:flex;align-items:center;gap:10px;}',
-            '.vhs-btn{background:var(--panel);color:var(--fg);border:2px solid var(--border);padding:7px 12px;cursor:pointer;font-weight:700;}',
-            '.vhs-btn--active{background:var(--accent);color:#fff;}',
-            '.vhs-hud{display:flex;gap:10px;padding:7px 12px;background:var(--panel);border:2px solid var(--border);box-shadow:3px 3px 0 rgba(0,0,0,.8);cursor:pointer;}',
+            '.vhs-btn{background:rgba(255,255,255,.06) !important;color:var(--vhs-fg) !important;border:1.5px solid rgba(255,255,255,.28) !important;padding:8px 13px !important;border-radius:4px !important;cursor:pointer !important;font-weight:700 !important;backdrop-filter:blur(6px);transition:background .15s ease,border-color .15s ease,transform .1s ease;}',
+            '.vhs-btn:hover{background:rgba(255,255,255,.14) !important;border-color:var(--vhs-border) !important;}',
+            '.vhs-btn--red{background:linear-gradient(180deg,var(--vhs-accent-hover),var(--vhs-accent)) !important;color:#fff !important;border:1.5px solid rgba(255,255,255,.22) !important;box-shadow:0 4px 14px rgba(225,29,56,.35) !important;}',
+            '.vhs-btn--red:hover{filter:brightness(1.08);}',
+            '.vhs-hud{display:flex;gap:10px;padding:7px 12px;background:var(--vhs-panel) !important;border:1.5px solid var(--vhs-border) !important;border-radius:4px !important;box-shadow:3px 3px 0 rgba(0,0,0,.75);cursor:pointer;}',
             '.vhs-hud__col{display:flex;flex-direction:column;gap:2px;}',
-            '.vhs-hud__lbl{font-size:9px;opacity:.8;}',
-            '.vhs-hud__num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:1.5px;font-size:12px;color:var(--hud);}',
-            '.vhs-box{background:var(--panel);color:var(--fg);border:2px solid var(--border);padding:14px;margin-top:12px;}',
-            '.vhs-swipe-card{max-width:380px;margin:12px auto;background:var(--panel);color:var(--fg);border:3px solid var(--border);padding:14px;box-shadow:6px 6px 0 #000;transition:transform .18s ease;user-select:none;}',
+            '.vhs-hud__lbl{font-size:9px;opacity:.85;letter-spacing:1px;}',
+            '.vhs-hud__num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:1.5px;font-size:12px;color:var(--vhs-hud) !important;}',
+            '.vhs-box{background:var(--vhs-panel) !important;color:var(--vhs-fg) !important;border:1.5px solid var(--vhs-border) !important;border-radius:6px !important;padding:14px;margin-top:12px;backdrop-filter:blur(6px);}',
+            '.vhs-swipe-card{max-width:380px;margin:12px auto;background:var(--vhs-panel) !important;color:var(--vhs-fg) !important;border:2px solid var(--vhs-border) !important;border-radius:8px !important;padding:14px;box-shadow:0 12px 30px rgba(0,0,0,.65),4px 4px 0 rgba(0,0,0,.85);transition:transform .18s ease;user-select:none;}',
             '.vhs-swipe-card[data-hint="yes"]{outline:3px solid #22c55e;}',
             '.vhs-swipe-card[data-hint="no"]{outline:3px solid #ef4444;}',
-            '.vhs-poster{width:100%;height:340px;object-fit:cover;display:block;border-radius:2px;margin:8px 0;background:#0b0d12;}',
-            '.vhs-poster--empty{display:flex;align-items:center;justify-content:center;color:#9aa5b1;font-size:13px;border:1px dashed #555;}',
+            '.vhs-poster{width:100%;height:340px;object-fit:cover;display:block;border-radius:4px;margin:8px 0;background:#0b0d12;}',
+            '.vhs-poster--empty{display:flex;align-items:center;justify-content:center;color:#9aa5b1;font-size:13px;border:1px dashed rgba(255,255,255,.25);}',
             '.vhs-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}',
-            '.vhs-log{margin-top:12px;border:1px solid #444;background:#0b0d12;color:#d7dde8;padding:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px;}'
+            '.vhs-log{margin-top:12px;border:1px solid rgba(255,255,255,.2);border-radius:6px;background:rgba(10,12,18,.9);color:#d7dde8;padding:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px;}'
         ].join('');
         document.head.appendChild(st);
     }
@@ -364,7 +374,7 @@
         };
 
         slot.appendChild(themeBtn);
-        hudTarget.appendChild(hudEl);
+        hudTarget.insertBefore(hudEl, hudTarget.firstChild || null);
         if (meta && meta.detailSlot) meta.detailSlot.appendChild(detailHost);
         else slot.appendChild(detailHost);
 
@@ -417,7 +427,7 @@
             render();
             fetchCatalogPool(function (pool) {
                 loadingCatalog = false;
-                statusMsg = pool.length ? '' : 'Каталог пуст — проверь сеть или TMDB/Lampa API';
+                statusMsg = pool.length ? '' : 'Каталог пуст — проверь сеть или API';
                 batch = buildBatch(pool);
                 idx = 0;
                 render();
@@ -477,7 +487,7 @@
                 var emptyBox = document.createElement('div');
                 emptyBox.className = 'vhs-box';
                 emptyBox.innerHTML = '<div>Карточек для свайпа не найдено.</div>' +
-                    '<div class="vhs-row"><button type="button" class="vhs-btn" id="vhs-retry">Обновить каталог</button></div>';
+                    '<div class="vhs-row"><button type="button" class="vhs-btn vhs-btn--red" id="vhs-retry">Обновить каталог</button></div>';
                 emptyBox.querySelector('#vhs-retry').onclick = ensureCatalogAndStart;
                 host.appendChild(emptyBox);
                 return;
@@ -491,7 +501,7 @@
                     '<h3>Пачка #' + batchNum + ' завершена</h3>' +
                     '<p>Продолжить подбор с учётом профиля?</p>' +
                     '<div class="vhs-row">' +
-                    '<button type="button" class="vhs-btn" id="e-more">Продолжить →</button>' +
+                    '<button type="button" class="vhs-btn vhs-btn--red" id="e-more">Продолжить →</button>' +
                     '</div>';
                 endCard.querySelector('#e-more').onclick = ensureCatalogAndStart;
                 host.appendChild(endCard);
@@ -508,7 +518,7 @@
                     '<p>Свайпни влево/вправо или нажми кнопку. В профиль не пишется.</p>' +
                     '<div class="vhs-row">' +
                     '<button type="button" class="vhs-btn" id="t-no">← Нет</button>' +
-                    '<button type="button" class="vhs-btn" id="t-yes">Да →</button>' +
+                    '<button type="button" class="vhs-btn vhs-btn--red" id="t-yes">Да →</button>' +
                     '</div>';
                 var finishTrain = function () {
                     trained = true;
@@ -534,7 +544,7 @@
                 '<div class="vhs-row">' +
                 '<button type="button" class="vhs-btn" id="s-no">← Нет</button>' +
                 '<button type="button" class="vhs-btn" id="s-back">Назад</button>' +
-                '<button type="button" class="vhs-btn" id="s-yes">Да →</button>' +
+                '<button type="button" class="vhs-btn vhs-btn--red" id="s-yes">Да →</button>' +
                 '</div>';
 
             var vote = function (dir) {
@@ -591,7 +601,7 @@
             '<button type="button" class="vhs-btn" data-f="WARN">WARN</button>' +
             '<button type="button" class="vhs-btn" data-f="ERR">ERR</button>' +
             '<button type="button" class="vhs-btn" data-act="copy">Копировать</button>' +
-            '<button type="button" class="vhs-btn" data-act="clear">Очистить</button>' +
+            '<button type="button" class="vhs-btn vhs-btn--red" data-act="clear">Очистить</button>' +
             '</div>' +
             '<pre style="max-height:220px;overflow:auto;margin:0;white-space:pre-wrap;word-break:break-word;">' + (text || 'Логов пока нет') + '</pre>';
 
@@ -634,13 +644,15 @@
         function showSub(name) {
             subContent.innerHTML = '';
             subBar.querySelectorAll('[data-sub]').forEach(function (b) {
-                b.classList.toggle('vhs-btn--active', b.getAttribute('data-sub') === name);
+                b.classList.toggle('vhs-btn--red', b.getAttribute('data-sub') === name);
             });
 
             if (name === 'notes') {
-                subContent.innerHTML = '<div class="vhs-box">' + RELEASE_NOTES.map(function (r) {
-                    return '<div><b>[' + r.tag + ' ' + r.ver + ']</b> ' + r.text + '</div>';
-                }).join('') + '</div>';
+                subContent.innerHTML = '<div class="vhs-box">' +
+                    '<div style="margin-bottom:8px;"><b>' + FULL_TITLE + '</b> · версия ' + VER + '</div>' +
+                    RELEASE_NOTES.map(function (r) {
+                        return '<div><b>[' + r.tag + ' ' + r.ver + ']</b> ' + r.text + '</div>';
+                    }).join('') + '</div>';
                 return;
             }
 
@@ -659,7 +671,7 @@
                 '<textarea id="vhs-code" rows="4" style="width:100%;margin-top:8px;box-sizing:border-box;">' + code + '</textarea>' +
                 '<div class="vhs-row">' +
                 '<button type="button" class="vhs-btn" id="vhs-copy">Копировать</button>' +
-                '<button type="button" class="vhs-btn" id="vhs-apply">Импортировать</button>' +
+                '<button type="button" class="vhs-btn vhs-btn--red" id="vhs-apply">Импортировать</button>' +
                 '</div><div id="vhs-imp-msg" style="margin-top:8px;"></div>';
 
             box.querySelector('#vhs-copy').onclick = function () {
@@ -687,7 +699,7 @@
             b.onclick = function () { showSub(b.getAttribute('data-sub')); };
         });
 
-        showSub('profile');
+        showSub('notes');
     }
 
     function mountCore(container) {
@@ -705,11 +717,6 @@
 
         var topLeft = document.createElement('div');
         topLeft.className = 'vhs-top__left';
-        topLeft.innerHTML = '<div><b>V.H.S. ' + VER + '</b></div>';
-
-        var actions = document.createElement('div');
-        actions.className = 'vhs-row';
-        actions.style.marginTop = '0';
 
         var topRight = document.createElement('div');
         topRight.className = 'vhs-top__right';
@@ -730,18 +737,17 @@
             if (isSys) {
                 systemWrap.style.display = 'none';
                 swipeWrap.style.display = '';
-                sysBtn.classList.remove('vhs-btn--active');
+                sysBtn.classList.remove('vhs-btn--red');
                 if (tabHandler) tabHandler('swipe');
             } else {
                 swipeWrap.style.display = 'none';
                 systemWrap.style.display = '';
-                sysBtn.classList.add('vhs-btn--active');
+                sysBtn.classList.add('vhs-btn--red');
                 renderSystemTab(systemWrap);
                 if (tabHandler) tabHandler('system');
             }
         };
 
-        topLeft.appendChild(actions);
         top.appendChild(topLeft);
         top.appendChild(topRight);
         topRight.appendChild(sysBtn);
@@ -753,7 +759,7 @@
 
         registry.forEach(function (blk) {
             var slot = document.createElement('div');
-            var target = blk.name === 'theme_hud' ? actions : swipeWrap;
+            var target = blk.name === 'theme_hud' ? topLeft : swipeWrap;
             target.appendChild(slot);
             try {
                 var api = blk.mount(slot, {
@@ -786,7 +792,7 @@
             if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.push === 'function') {
                 Lampa.Activity.push({
                     url: '',
-                    title: 'V.H.S.',
+                    title: FULL_TITLE,
                     component: COMP_ID,
                     page: 1
                 });
@@ -825,7 +831,7 @@
             if (document.querySelector('[data-vhs-menu-item="' + COMP_ID + '"]')) return true;
             var items = document.querySelectorAll('.menu .menu__item');
             for (var i = 0; i < items.length; i++) {
-                if ((items[i].textContent || '').trim() === 'V.H.S.') return true;
+                if ((items[i].textContent || '').trim() === MENU_LABEL) return true;
             }
         } catch (e) {}
         return false;
@@ -841,7 +847,7 @@
         li.setAttribute('data-vhs-menu-item', COMP_ID);
         li.innerHTML =
             '<div class="menu__ico"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg></div>' +
-            '<div class="menu__text">V.H.S.</div>';
+            '<div class="menu__text">' + MENU_LABEL + '</div>';
 
         li.addEventListener('click', openVhsActivity);
         li.addEventListener('hover:enter', openVhsActivity);
@@ -868,7 +874,7 @@
             try {
                 window[MENU_FLAG] = true;
                 Lampa.Menu.add({
-                    title: 'V.H.S.',
+                    title: MENU_LABEL,
                     component: COMP_ID,
                     icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>',
                     onSelect: openVhsActivity
