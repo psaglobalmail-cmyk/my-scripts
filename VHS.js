@@ -1,36 +1,45 @@
 /*
- * V.H.S. v0.0.84 — CHANGELOG (только актуальное)
- * [CURRENT 0.0.84] Фикс фона оболочки поверх .activity__body/.scroll__body; защита от старых CSS-слоёв.
+ * V.H.S. v0.0.85 — CHANGELOG (только актуальное)
+ * [CURRENT 0.0.85] Возвращён стек обложек в стиле Netflix + фолбэк карточек; убран двойной mount; сохранены POINTS справа и вкладка «Системное».
+ * [FIX     0.0.84] Фикс фона оболочки поверх .activity__body/.scroll__body; защита от старых CSS-слоёв.
  * [FIX     0.0.83] Возвращены фон, красные и прозрачные кнопки; полное название везде кроме меню; метаданные в «Системном».
  * [FIX     0.0.82] Вкладка «Системное» (код, логи, релиз); догрузка каталога для постеров и свайпов.
- * [FIX     0.0.81] HUD: один счётчик POINTS справа вверху; фильтр пустых Script error.
  */
 (function () {
     'use strict';
 
-    var VER = '0.0.84';
+    var VER = '0.0.85';
     var MENU_LABEL = 'V.H.S.';
     var FULL_TITLE = 'Видеокассеты и Архив';
-    var COMP_ID = 'vhs_v0084';
-    var MENU_FLAG = '__vhs_menu_added_v0084';
-    var LOG_KEY = 'vhs_v0084_logs';
+    var COMP_ID = 'vhs_v0085';
+    var MENU_FLAG = '__vhs_menu_added_v0085';
+    var LOG_KEY = 'vhs_v0085_logs';
     var MAX_LOGS = 200;
 
     var RELEASE_NOTES = [
-        { ver: '0.0.84', tag: 'CURRENT', text: FULL_TITLE + ' — фон закреплён на контейнере активности, чистка старых CSS-слоёв' },
+        { ver: '0.0.85', tag: 'CURRENT', text: FULL_TITLE + ' — стек обложек в стиле Netflix, фолбэк карточек, защита от двойного mount' },
+        { ver: '0.0.84', tag: 'FIX',     text: 'Фон закреплён на контейнере активности, чистка старых CSS-слоёв' },
         { ver: '0.0.83', tag: 'FIX',     text: 'Возвращены фон, красные и прозрачные кнопки; метаданные в «Системном»' },
-        { ver: '0.0.82', tag: 'FIX',     text: 'Вкладка «Системное» (профиль/код, логи, релиз); подгрузка постеров' },
-        { ver: '0.0.81', tag: 'FIX',     text: 'Счётчик POINTS справа вверху, фильтр пустых Script error' }
+        { ver: '0.0.82', tag: 'FIX',     text: 'Вкладка «Системное» (профиль/код, логи, релиз); подгрузка постеров' }
     ];
 
     var CALIB_IDS = [693134, 872585, 346698, 533535, 496243, 157336, 603692, 569094, 603, 694];
+    var FALLBACK_DECK = [
+        { id: 603, title: 'Матрица', release_date: '1999-03-31', vote_average: 8.7, genre_ids: [28, 878], runtime: 136, poster_path: 'https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg' },
+        { id: 157336, title: 'Интерстеллар', release_date: '2014-11-05', vote_average: 8.6, genre_ids: [12, 18, 878], runtime: 169, poster_path: 'https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MxlNBvIx.jpg' },
+        { id: 693134, title: 'Дюна: Часть вторая', release_date: '2024-02-27', vote_average: 8.3, genre_ids: [878, 12], runtime: 166, poster_path: 'https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg' },
+        { id: 496243, title: 'Паразиты', release_date: '2019-05-30', vote_average: 8.5, genre_ids: [35, 18, 53], runtime: 132, poster_path: 'https://image.tmdb.org/t/p/w500/7IiTTgloJzvGI1TAYymCfbfl3vT.jpg' },
+        { id: 569094, title: 'Человек-паук: Паутина вселенных', release_date: '2023-05-31', vote_average: 8.4, genre_ids: [16, 28, 12], runtime: 140, poster_path: 'https://image.tmdb.org/t/p/w500/8Vt6mWEReuy4Of61Lnj5Xj704m8.jpg' },
+        { id: 694, title: 'Сияние', release_date: '1980-05-23', vote_average: 8.4, genre_ids: [27, 53], runtime: 146, poster_path: 'https://image.tmdb.org/t/p/w500/xly73xKp4cfpopEc66vLPny5m5l.jpg' }
+    ];
+
     var THEMES = ['cassette', 'cartridge', 'mono'];
 
     var KEYS = {
-        profile: 'vhs_v0084_profile',
-        poll: 'vhs_v0084_poll',
-        rt: 'vhs_v0084_rt',
-        theme: 'vhs_v0084_theme'
+        profile: 'vhs_v0085_profile',
+        poll: 'vhs_v0085_poll',
+        rt: 'vhs_v0085_rt',
+        theme: 'vhs_v0085_theme'
     };
 
     var registry = [];
@@ -228,17 +237,20 @@
                         pushLog('INFO', 'catalog', 'loaded trending: ' + list.length);
                         cb(list);
                     } else {
-                        cb([]);
+                        shared.catalogCache = FALLBACK_DECK.slice();
+                        cb(shared.catalogCache);
                     }
                 }, function () {
-                    pushLog('WARN', 'catalog', 'trending fetch failed');
-                    cb([]);
+                    pushLog('WARN', 'catalog', 'trending fetch failed, using fallback deck');
+                    shared.catalogCache = FALLBACK_DECK.slice();
+                    cb(shared.catalogCache);
                 });
                 return;
             }
         } catch (e) {}
 
-        cb([]);
+        shared.catalogCache = FALLBACK_DECK.slice();
+        cb(shared.catalogCache);
     }
 
     function registerBlock(name, mountFn) {
@@ -247,37 +259,42 @@
     }
 
     function injectStyles() {
-        ['vhs-v0082-css', 'vhs-v0083-css'].forEach(function (id) {
+        ['vhs-v0082-css', 'vhs-v0083-css', 'vhs-v0084-css'].forEach(function (id) {
             var old = document.getElementById(id);
             if (old) old.remove();
         });
-        if (document.getElementById('vhs-v0084-css')) return;
+        if (document.getElementById('vhs-v0085-css')) return;
 
         var st = document.createElement('style');
-        st.id = 'vhs-v0084-css';
+        st.id = 'vhs-v0085-css';
         st.textContent = [
-            '.vhs-root[data-vhs-theme="cassette"]{--vhs-bg:radial-gradient(circle at 20% 0%,#2a1018 0%,#0d1016 55%,#07090d 100%);--vhs-panel:rgba(20,24,36,.82);--vhs-fg:#f4f7fb;--vhs-accent:#e11d38;--vhs-accent-hover:#ff2a48;--vhs-hud:#ffe600;--vhs-border:rgba(255,42,60,.65);}',
-            '.vhs-root[data-vhs-theme="cartridge"]{--vhs-bg:radial-gradient(circle at 50% 0%,#3a3112 0%,#181611 65%,#0d0c09 100%);--vhs-panel:rgba(244,208,63,.92);--vhs-fg:#141519;--vhs-accent:#c81e32;--vhs-accent-hover:#e11d38;--vhs-hud:#141519;--vhs-border:#141519;}',
-            '.vhs-root[data-vhs-theme="mono"]{--vhs-bg:radial-gradient(circle at 50% 0%,#262a30 0%,#101215 70%,#090a0c 100%);--vhs-panel:rgba(28,30,36,.82);--vhs-fg:#e6e8ec;--vhs-accent:#9aa5b1;--vhs-accent-hover:#b6c0cc;--vhs-hud:#e6e8ec;--vhs-border:rgba(154,165,177,.55);}',
+            '.vhs-root[data-vhs-theme="cassette"]{--vhs-bg:radial-gradient(circle at 20% 0%,#2a1018 0%,#0d1016 55%,#07090d 100%);--vhs-panel:rgba(20,24,36,.84);--vhs-fg:#f4f7fb;--vhs-accent:#e11d38;--vhs-accent-hover:#ff2a48;--vhs-hud:#ffe600;--vhs-border:rgba(255,42,60,.65);}',
+            '.vhs-root[data-vhs-theme="cartridge"]{--vhs-bg:radial-gradient(circle at 50% 0%,#3a3112 0%,#181611 65%,#0d0c09 100%);--vhs-panel:rgba(244,208,63,.94);--vhs-fg:#141519;--vhs-accent:#c81e32;--vhs-accent-hover:#e11d38;--vhs-hud:#141519;--vhs-border:#141519;}',
+            '.vhs-root[data-vhs-theme="mono"]{--vhs-bg:radial-gradient(circle at 50% 0%,#262a30 0%,#101215 70%,#090a0c 100%);--vhs-panel:rgba(28,30,36,.84);--vhs-fg:#e6e8ec;--vhs-accent:#9aa5b1;--vhs-accent-hover:#b6c0cc;--vhs-hud:#e6e8ec;--vhs-border:rgba(154,165,177,.55);}',
             '.activity__body:has(.vhs-root),.scroll__body:has(.vhs-root){background:transparent !important;}',
             '.vhs-root{position:relative;z-index:1;background:var(--vhs-bg) !important;color:var(--vhs-fg) !important;min-height:100vh !important;padding:18px !important;box-sizing:border-box !important;background-image:var(--vhs-bg),repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0,rgba(255,255,255,.025) 1px,transparent 1px,transparent 3px) !important;}',
             '.vhs-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;}',
             '.vhs-top__left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
             '.vhs-top__right{margin-left:auto;display:flex;align-items:center;gap:10px;}',
-            '.vhs-btn{background:rgba(255,255,255,.06) !important;color:var(--vhs-fg) !important;border:1.5px solid rgba(255,255,255,.28) !important;padding:8px 13px !important;border-radius:4px !important;cursor:pointer !important;font-weight:700 !important;backdrop-filter:blur(6px);transition:background .15s ease,border-color .15s ease,transform .1s ease;}',
+            '.vhs-btn{background:rgba(255,255,255,.06) !important;color:var(--vhs-fg) !important;border:1.5px solid rgba(255,255,255,.28) !important;padding:8px 14px !important;border-radius:4px !important;cursor:pointer !important;font-weight:700 !important;backdrop-filter:blur(6px);transition:background .15s ease,border-color .15s ease,transform .1s ease;}',
             '.vhs-btn:hover{background:rgba(255,255,255,.14) !important;border-color:var(--vhs-border) !important;}',
             '.vhs-btn--red{background:linear-gradient(180deg,var(--vhs-accent-hover),var(--vhs-accent)) !important;color:#fff !important;border:1.5px solid rgba(255,255,255,.22) !important;box-shadow:0 4px 14px rgba(225,29,56,.35) !important;}',
-            '.vhs-btn--red:hover{filter:brightness(1.08);}',
             '.vhs-hud{display:flex;gap:10px;padding:7px 12px;background:var(--vhs-panel) !important;border:1.5px solid var(--vhs-border) !important;border-radius:4px !important;box-shadow:3px 3px 0 rgba(0,0,0,.75);cursor:pointer;}',
             '.vhs-hud__col{display:flex;flex-direction:column;gap:2px;}',
             '.vhs-hud__lbl{font-size:9px;opacity:.85;letter-spacing:1px;}',
             '.vhs-hud__num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:1.5px;font-size:12px;color:var(--vhs-hud) !important;}',
             '.vhs-box{background:var(--vhs-panel) !important;color:var(--vhs-fg) !important;border:1.5px solid var(--vhs-border) !important;border-radius:6px !important;padding:14px;margin-top:12px;backdrop-filter:blur(6px);}',
-            '.vhs-swipe-card{max-width:380px;margin:12px auto;background:var(--vhs-panel) !important;color:var(--vhs-fg) !important;border:2px solid var(--vhs-border) !important;border-radius:8px !important;padding:14px;box-shadow:0 12px 30px rgba(0,0,0,.65),4px 4px 0 rgba(0,0,0,.85);transition:transform .18s ease;user-select:none;}',
-            '.vhs-swipe-card[data-hint="yes"]{outline:3px solid #22c55e;}',
-            '.vhs-swipe-card[data-hint="no"]{outline:3px solid #ef4444;}',
-            '.vhs-poster{width:100%;height:340px;object-fit:cover;display:block;border-radius:4px;margin:8px 0;background:#0b0d12;}',
-            '.vhs-poster--empty{display:flex;align-items:center;justify-content:center;color:#9aa5b1;font-size:13px;border:1px dashed rgba(255,255,255,.25);}',
+            '.vhs-deck{position:relative;max-width:420px;height:520px;margin:16px auto 0;perspective:1100px;user-select:none;}',
+            '.vhs-stack-card{position:absolute;inset:0;border-radius:12px;overflow:hidden;border:2px solid var(--vhs-border) !important;box-shadow:0 18px 40px rgba(0,0,0,.72);background:#0d1016;transition:transform .22s ease,opacity .22s ease;}',
+            '.vhs-stack-card--back-1{transform:translate3d(14px,10px,-40px) scale(.95);opacity:.78;z-index:1;pointer-events:none;}',
+            '.vhs-stack-card--back-2{transform:translate3d(28px,20px,-80px) scale(.9);opacity:.5;z-index:0;pointer-events:none;}',
+            '.vhs-stack-card--top{z-index:3;}',
+            '.vhs-stack-card[data-hint="yes"]{outline:3px solid #22c55e;}',
+            '.vhs-stack-card[data-hint="no"]{outline:3px solid #ef4444;}',
+            '.vhs-stack-img{width:100%;height:100%;object-fit:cover;display:block;}',
+            '.vhs-stack-grad{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.05) 35%,rgba(5,7,11,.94) 100%);display:flex;flex-direction:column;justify-content:flex-end;padding:18px;box-sizing:border-box;}',
+            '.vhs-stack-meta{font-size:12px;opacity:.85;margin-bottom:4px;}',
+            '.vhs-stack-title{margin:0 0 12px;font-size:22px;line-height:1.15;color:#fff;}',
             '.vhs-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}',
             '.vhs-log{margin-top:12px;border:1px solid rgba(255,255,255,.2);border-radius:6px;background:rgba(10,12,18,.9);color:#d7dde8;padding:10px;font-family:ui-monospace,Menlo,monospace;font-size:12px;}'
         ].join('');
@@ -356,7 +373,7 @@
         hudEl.onclick = function () {
             var s = calcStats();
             detailHost.innerHTML = detailHost.firstChild ? '' :
-                '<div class="vhs-box">Минуты Lampa: ' + shared.lampaMinutes + ' (' + shared.lampaCount + ') · ' +
+                '<div class="vhs-box">История: ' + shared.lampaMinutes + ' мин (' + shared.lampaCount + ') · ' +
                 'Свайпы YES: ' + s.swipeMin + ' мин (' + s.swipeCnt + ') · Итого: ' + s.pts + ' PTS</div>';
         };
 
@@ -396,7 +413,6 @@
         var trained = false;
         var mode = 'swipe';
         var loadingCatalog = false;
-        var statusMsg = '';
 
         var host = document.createElement('div');
         slot.appendChild(host);
@@ -408,26 +424,31 @@
             if (typeof shared.refreshHud === 'function') shared.refreshHud();
         }
 
+        function posterUrl(card) {
+            if (!card || !card.poster_path) return '';
+            if (card.poster_path.indexOf('http') === 0) return card.poster_path;
+            return 'https://image.tmdb.org/t/p/w500' + card.poster_path;
+        }
+
         function buildBatch(pool) {
-            if (!trained) return [{ _training: true }];
-            var list = pool || shared.catalogCache || [];
-            if (batchNum === 0 && list.length) {
+            if (!trained) return [{ _training: true, title: 'Проверка колоды', poster_path: FALLBACK_DECK[0].poster_path }];
+            var list = (pool && pool.length) ? pool : FALLBACK_DECK;
+            if (batchNum === 0) {
                 var byId = {};
                 list.forEach(function (c) { if (c && c.id) byId[c.id] = c; });
                 var calib = CALIB_IDS.map(function (id) { return byId[id]; }).filter(Boolean);
                 if (calib.length >= 3) return calib;
             }
-            return rankCandidates(list, shared.profile, shared.poll, shared.watchedIds).slice(0, 10);
+            var ranked = rankCandidates(list, shared.profile, shared.poll, shared.watchedIds).slice(0, 10);
+            return ranked.length ? ranked : list.slice(0, 6);
         }
 
         function ensureCatalogAndStart() {
             if (loadingCatalog) return;
             loadingCatalog = true;
-            statusMsg = 'Загрузка карточек...';
             render();
             fetchCatalogPool(function (pool) {
                 loadingCatalog = false;
-                statusMsg = pool.length ? '' : 'Каталог пуст — проверь сеть или API';
                 batch = buildBatch(pool);
                 idx = 0;
                 render();
@@ -455,12 +476,12 @@
             function end() {
                 if (!active) return;
                 active = false;
-                el.style.transition = 'transform .18s ease';
+                el.style.transition = 'transform .2s ease';
                 if (dx >= 90) {
-                    el.style.transform = 'translateX(240px) rotate(12deg)';
+                    el.style.transform = 'translateX(260px) rotate(12deg)';
                     setTimeout(function () { onVote('yes'); }, 120);
                 } else if (dx <= -90) {
-                    el.style.transform = 'translateX(-240px) rotate(-12deg)';
+                    el.style.transform = 'translateX(-260px) rotate(-12deg)';
                     setTimeout(function () { onVote('no'); }, 120);
                 } else {
                     el.style.transform = '';
@@ -473,79 +494,79 @@
 
         function render() {
             host.innerHTML = '';
-
-            if (statusMsg) {
-                var st = document.createElement('div');
-                st.className = 'vhs-box';
-                st.textContent = statusMsg;
-                host.appendChild(st);
-            }
-
             if (mode !== 'swipe') return;
 
-            if (!batch.length && trained && !loadingCatalog) {
-                var emptyBox = document.createElement('div');
-                emptyBox.className = 'vhs-box';
-                emptyBox.innerHTML = '<div>Карточек для свайпа не найдено.</div>' +
-                    '<div class="vhs-row"><button type="button" class="vhs-btn vhs-btn--red" id="vhs-retry">Обновить каталог</button></div>';
-                emptyBox.querySelector('#vhs-retry').onclick = ensureCatalogAndStart;
-                host.appendChild(emptyBox);
+            if (loadingCatalog) {
+                host.innerHTML = '<div class="vhs-box" style="text-align:center;">Загрузка обложек...</div>';
                 return;
             }
 
             if (idx >= batch.length) {
                 batchNum++;
                 var endCard = document.createElement('div');
-                endCard.className = 'vhs-swipe-card';
+                endCard.className = 'vhs-box';
+                endCard.style.maxWidth = '420px';
+                endCard.style.margin = '24px auto';
                 endCard.innerHTML =
-                    '<h3>Пачка #' + batchNum + ' завершена</h3>' +
-                    '<p>Продолжить подбор с учётом профиля?</p>' +
-                    '<div class="vhs-row">' +
-                    '<button type="button" class="vhs-btn vhs-btn--red" id="e-more">Продолжить →</button>' +
-                    '</div>';
+                    '<h3 style="margin:0 0 8px;">Пачка #' + batchNum + ' завершена</h3>' +
+                    '<div class="vhs-row"><button type="button" class="vhs-btn vhs-btn--red" id="e-more">Следующая колода →</button></div>';
                 endCard.querySelector('#e-more').onclick = ensureCatalogAndStart;
                 host.appendChild(endCard);
                 return;
             }
 
+            var deck = document.createElement('div');
+            deck.className = 'vhs-deck';
+
+            for (var depth = Math.min(2, batch.length - 1 - idx); depth >= 1; depth--) {
+                var backCard = batch[idx + depth];
+                var backEl = document.createElement('div');
+                backEl.className = 'vhs-stack-card vhs-stack-card--back-' + depth;
+                var backUrl = posterUrl(backCard);
+                backEl.innerHTML =
+                    (backUrl ? '<img class="vhs-stack-img" src="' + backUrl + '" alt="">' : '') +
+                    '<div class="vhs-stack-grad"><div class="vhs-stack-title">' + (backCard.title || backCard.name || '') + '</div></div>';
+                deck.appendChild(backEl);
+            }
+
             var card = batch[idx];
-            var el = document.createElement('div');
-            el.className = 'vhs-swipe-card';
+            var topEl = document.createElement('div');
+            topEl.className = 'vhs-stack-card vhs-stack-card--top';
+            var url = posterUrl(card);
 
             if (card._training) {
-                el.innerHTML =
-                    '<h3>Карточка 0 — Проверка</h3>' +
-                    '<p>Свайпни влево/вправо или нажми кнопку. В профиль не пишется.</p>' +
+                topEl.innerHTML =
+                    (url ? '<img class="vhs-stack-img" src="' + url + '" alt="">' : '') +
+                    '<div class="vhs-stack-grad">' +
+                    '<div class="vhs-stack-meta">0 / Проверка</div>' +
+                    '<h3 class="vhs-stack-title">Свайпни вправо или влево</h3>' +
                     '<div class="vhs-row">' +
                     '<button type="button" class="vhs-btn" id="t-no">← Нет</button>' +
                     '<button type="button" class="vhs-btn vhs-btn--red" id="t-yes">Да →</button>' +
-                    '</div>';
+                    '</div></div>';
                 var finishTrain = function () {
                     trained = true;
                     ensureCatalogAndStart();
                 };
-                el.querySelector('#t-no').onclick = finishTrain;
-                el.querySelector('#t-yes').onclick = finishTrain;
-                bindSwipe(el, finishTrain);
-                host.appendChild(el);
+                topEl.querySelector('#t-no').onclick = finishTrain;
+                topEl.querySelector('#t-yes').onclick = finishTrain;
+                bindSwipe(topEl, finishTrain);
+                deck.appendChild(topEl);
+                host.appendChild(deck);
                 return;
             }
 
-            var poster = card.poster_path
-                ? (card.poster_path.indexOf('http') === 0 ? card.poster_path : 'https://image.tmdb.org/t/p/w342' + card.poster_path)
-                : '';
-
-            el.innerHTML =
-                '<div style="font-size:12px;opacity:.8;">' + (idx + 1) + ' / ' + batch.length + '</div>' +
-                (poster
-                    ? '<img class="vhs-poster" src="' + poster + '" alt="">'
-                    : '<div class="vhs-poster vhs-poster--empty">Нет постера</div>') +
-                '<h3 style="margin:4px 0;">' + (card.title || card.name || '') + '</h3>' +
+            var year = ((card.release_date || card.first_air_date || '').slice(0, 4));
+            topEl.innerHTML =
+                (url ? '<img class="vhs-stack-img" src="' + url + '" alt="">' : '') +
+                '<div class="vhs-stack-grad">' +
+                '<div class="vhs-stack-meta">' + (idx + 1) + ' / ' + batch.length + (year ? ' · ' + year : '') + '</div>' +
+                '<h3 class="vhs-stack-title">' + (card.title || card.name || '') + '</h3>' +
                 '<div class="vhs-row">' +
                 '<button type="button" class="vhs-btn" id="s-no">← Нет</button>' +
                 '<button type="button" class="vhs-btn" id="s-back">Назад</button>' +
                 '<button type="button" class="vhs-btn vhs-btn--red" id="s-yes">Да →</button>' +
-                '</div>';
+                '</div></div>';
 
             var vote = function (dir) {
                 var prev = shared.poll[card.id];
@@ -558,9 +579,9 @@
                 render();
             };
 
-            el.querySelector('#s-no').onclick = function () { vote('no'); };
-            el.querySelector('#s-yes').onclick = function () { vote('yes'); };
-            el.querySelector('#s-back').onclick = function () {
+            topEl.querySelector('#s-no').onclick = function () { vote('no'); };
+            topEl.querySelector('#s-yes').onclick = function () { vote('yes'); };
+            topEl.querySelector('#s-back').onclick = function () {
                 var last = history.pop();
                 if (!last) return;
                 if (last.prev) shared.poll[last.card.id] = last.prev;
@@ -569,8 +590,9 @@
                 if (idx > 0) idx--;
                 render();
             };
-            bindSwipe(el, vote);
-            host.appendChild(el);
+            bindSwipe(topEl, vote);
+            deck.appendChild(topEl);
+            host.appendChild(deck);
         }
 
         if (meta && meta.setTabHandler) {
@@ -632,8 +654,8 @@
         subBar.className = 'vhs-row';
         subBar.style.marginTop = '0';
         subBar.innerHTML =
-            '<button type="button" class="vhs-btn" data-sub="profile">Профиль / Код</button>' +
             '<button type="button" class="vhs-btn" data-sub="notes">О релизе</button>' +
+            '<button type="button" class="vhs-btn" data-sub="profile">Профиль / Код</button>' +
             '<button type="button" class="vhs-btn" data-sub="logs">Логи</button>';
 
         var subContent = document.createElement('div');
@@ -873,7 +895,7 @@
         if (L && L.Menu && typeof Lampa.Menu.add === 'function' && !window[MENU_FLAG]) {
             try {
                 window[MENU_FLAG] = true;
-                Lampa.Menu.add({
+                L.Menu.add({
                     title: MENU_LABEL,
                     component: COMP_ID,
                     icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>',
