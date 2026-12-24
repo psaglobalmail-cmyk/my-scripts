@@ -1,18 +1,18 @@
-/* Video Home Shelf (V.H.S.) v0.0.4 */
+/* Video Home Shelf (V.H.S.) v0.0.5 */
 (function () {
     'use strict';
 
-    var VERSION = '0.0.4';
+    var VERSION = '0.0.5';
     var TITLE = 'Video Home Shelf';
     var COMP_NAME = 'vhs_shelf';
-    var READY_KEY = 'plugin_vhs_v004_ready';
+    var READY_KEY = 'plugin_vhs_v005_ready';
     if (window[READY_KEY]) return;
     window[READY_KEY] = true;
 
-    var K_QUALITY = 'vhs_v004_quality';
-    var K_CACHE_POOL = 'vhs_v004_cache_pool';
-    var K_CACHE_ROWS = 'vhs_v004_cache_rows';
-    var K_LOGS = 'vhs_v004_logs';
+    var K_QUALITY = 'vhs_v005_quality';
+    var K_CACHE_POOL = 'vhs_v005_cache_pool';
+    var K_CACHE_ROWS = 'vhs_v005_cache_rows';
+    var K_LOGS = 'vhs_v005_logs';
 
     var CACHE_TTL = 12 * 3600 * 1000;
     var HERO_COUNT = 24;
@@ -20,6 +20,9 @@
     var FOCUS_DEBOUNCE_MS = 300;
     var CULT_VOTE_MIN = 5000;
     var MAX_LOGS = 200;
+
+    // Опционально: если у тебя в Lampa TMDB заблокирован и нужен свой прокси/зеркало
+    var TMDB_PROXY_BASE = ''; // например: 'https://api.tmdb.org/3' или свой воркер
 
     var TIERS = {
         ultra: { heroTv: 'original', heroPhone: 'w1920', poster: 'w500', blur: 'w300', logo: 'w500' },
@@ -170,17 +173,71 @@
         addLog('cache:clear', 'done');
     }
 
+    function formatErr(err) {
+        if (!err) return 'empty';
+        if (typeof err === 'string') return err;
+        try {
+            if (err.status || err.statusText) return 'HTTP ' + (err.status || '') + ' ' + (err.statusText || '');
+            return JSON.stringify(err).slice(0, 140);
+        } catch (e) { return String(err); }
+    }
+
     function tmdbGet(url) {
         return new Promise(function (resolve) {
-            if (!window.Lampa || !Lampa.Api || !Lampa.Api.sources || !Lampa.Api.sources.tmdb) {
-                addLog('tmdb:noapi', url);
-                return resolve({});
+            var tmdb = window.Lampa && Lampa.Api && Lampa.Api.sources && Lampa.Api.sources.tmdb;
+
+            function tryReguestFallback() {
+                var Req = window.Lampa && (Lampa.Reguest || Lampa.Network);
+                if (!Req || !TMDB_PROXY_BASE) {
+                    return resolve({});
+                }
+                var fullUrl = TMDB_PROXY_BASE.replace(/\/+$/, '') + '/' + url.replace(/^\/+/, '');
+                try {
+                    var r = new Req();
+                    var fn = r.native || r.silent || r.quiet;
+                    if (!fn) return resolve({});
+                    fn.call(r, fullUrl, function (data) {
+                        try {
+                            resolve(typeof data === 'string' ? JSON.parse(data) : (data || {}));
+                        } catch (e) { resolve({}); }
+                    }, function (err) {
+                        addLog('tmdb:proxy_err', fullUrl + ' ' + formatErr(err));
+                        resolve({});
+                    }, false, { dataType: 'json', timeout: 6000 });
+                } catch (e) {
+                    resolve({});
+                }
             }
-            Lampa.Api.sources.tmdb.get(url, {}, function (json) {
-                resolve(json || {});
+
+            if (!tmdb || typeof tmdb.get !== 'function') {
+                addLog('tmdb:noapi', url);
+                return tryReguestFallback();
+            }
+
+            // Попытка 1: как в v0.0.4
+            tmdb.get(url, {}, function (json) {
+                if (json && (json.results || json.backdrops || json.logos)) return resolve(json);
+                // Попытка 2: объект параметров с url/path
+                var cleanUrl = url.replace(/^\/+/, '');
+                var parts = cleanUrl.split('?');
+                var params = { url: parts[0] };
+                if (parts[1]) {
+                    parts[1].split('&').forEach(function (kv) {
+                        var pair = kv.split('=');
+                        if (pair[0]) params[decodeURIComponent(pair[0])] = decodeURIComponent(pair[1] || '');
+                    });
+                }
+                tmdb.get(params, {}, function (json2) {
+                    if (json2 && (json2.results || json2.backdrops || json2.logos)) return resolve(json2);
+                    addLog('tmdb:empty', url);
+                    tryReguestFallback();
+                }, function (err2) {
+                    addLog('tmdb:err2', url + ' ' + formatErr(err2));
+                    tryReguestFallback();
+                });
             }, function (err) {
-                addLog('tmdb:err', url + ' ' + String(err || ''));
-                resolve({});
+                addLog('tmdb:err', url + ' ' + formatErr(err));
+                tryReguestFallback();
             });
         });
     }
@@ -459,7 +516,7 @@
                     paintHero(pool[0]);
                     startCycle();
                 } else {
-                    rowsWrap.innerHTML = '<div class="vhs-empty">Не удалось загрузить подборку TMDB. Открой «Меню V.H.S.» → «Логи».</div>';
+                    rowsWrap.innerHTML = '<div class="vhs-empty">TMDB не вернул данные. Открой «Меню V.H.S.» → «Логи» и проверь, работает ли у тебя штатный TMDB в Lampa.</div>';
                 }
                 rows.forEach(buildRow);
             });
@@ -509,9 +566,9 @@
     /* ---------------------------- INIT ---------------------------- */
 
     function injectCss() {
-        if (document.getElementById('vhs-v004-css')) return;
+        if (document.getElementById('vhs-v005-css')) return;
         var st = document.createElement('style');
-        st.id = 'vhs-v004-css';
+        st.id = 'vhs-v005-css';
         st.textContent =
             '.vhs-root{position:relative;min-height:100vh;background:#0a0c10;color:#fff;padding-bottom:4em;overflow-x:hidden}' +
             '.vhs-hero{position:relative;height:78vh;min-height:420px;overflow:hidden;background:#0a0c10}' +
