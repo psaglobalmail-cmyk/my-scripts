@@ -1,6 +1,6 @@
 /*
- * V.H.S. v0.0.79 — CHANGELOG (только актуальное)
- * [CURRENT 0.0.79] Кнопка «О релизе» с актуальными вехами; без мелких костылей.
+ * V.H.S. v0.0.80 — CHANGELOG (только актуальное)
+ * [CURRENT 0.0.80] Фолбэк-вставка пункта V.H.S. в DOM меню (в сборке нет Lampa.Menu.add).
  * [FIX     0.0.78] Регистрация в меню Lampa + onSelect (Lampa.Activity.push) и повтор.
  * [FEAT    0.0.75] Блочное ядро, мост Lampa, 3 темы, HUD (MIN/PTS), свайп + вектор.
  * [CORE    0.0.74] Песочница блоков и кольцевой буфер бортового журнала.
@@ -8,14 +8,14 @@
 (function () {
     'use strict';
 
-    var VER = '0.0.79';
-    var COMP_ID = 'vhs_v0079';
-    var MENU_FLAG = '__vhs_menu_added_v0079';
-    var LOG_KEY = 'vhs_v0079_logs';
+    var VER = '0.0.80';
+    var COMP_ID = 'vhs_v0080';
+    var MENU_FLAG = '__vhs_menu_added_v0080';
+    var LOG_KEY = 'vhs_v0080_logs';
     var MAX_LOGS = 200;
 
     var RELEASE_NOTES = [
-        { ver: '0.0.79', tag: 'CURRENT', text: 'Кнопка «О релизе» с актуальными вехами, вычищены второстепенные правки' },
+        { ver: '0.0.80', tag: 'CURRENT', text: 'DOM-вставка в боковое меню при отсутствии Lampa.Menu.add + хук Menu.ready' },
         { ver: '0.0.78', tag: 'FIX',     text: 'Пункт меню + onSelect (Lampa.Activity.push) и повтор проверки сайдбара' },
         { ver: '0.0.75', tag: 'FEAT',    text: 'Ядро, свайп-подборщик, вектор, экспорт/импорт и HUD' },
         { ver: '0.0.74', tag: 'CORE',    text: 'Изоляция блоков и бортовой журнал без alert/prompt' }
@@ -25,10 +25,10 @@
     var THEMES = ['cassette', 'cartridge', 'mono'];
 
     var KEYS = {
-        profile: 'vhs_v0079_profile',
-        poll: 'vhs_v0079_poll',
-        rt: 'vhs_v0079_rt',
-        theme: 'vhs_v0079_theme'
+        profile: 'vhs_v0080_profile',
+        poll: 'vhs_v0080_poll',
+        rt: 'vhs_v0080_rt',
+        theme: 'vhs_v0080_theme'
     };
 
     var registry = [];
@@ -220,9 +220,9 @@
     }
 
     function injectStyles() {
-        if (document.getElementById('vhs-v0079-css')) return;
+        if (document.getElementById('vhs-v0080-css')) return;
         var st = document.createElement('style');
-        st.id = 'vhs-v0079-css';
+        st.id = 'vhs-v0080-css';
         st.textContent = [
             '.vhs-root[data-vhs-theme="cassette"]{--bg:#0d1016;--panel:#161b26;--fg:#f2f5f8;--accent:#ff2a3c;--hud:#ffe600;--border:#ff2a3c;}',
             '.vhs-root[data-vhs-theme="cartridge"]{--bg:#1a1915;--panel:#f4d03f;--fg:#141519;--accent:#141519;--hud:#141519;--border:#141519;}',
@@ -729,6 +729,7 @@
 
     function hasMenuItem() {
         try {
+            if (document.querySelector('[data-vhs-menu-item="' + COMP_ID + '"]')) return true;
             var items = document.querySelectorAll('.menu .menu__item');
             for (var i = 0; i < items.length; i++) {
                 if ((items[i].textContent || '').trim() === 'V.H.S.') return true;
@@ -737,41 +738,85 @@
         return false;
     }
 
+    function insertMenuDomFallback() {
+        var list = document.querySelector('.menu .menu__list');
+        if (!list) return false;
+        if (hasMenuItem()) return true;
+
+        var li = document.createElement('li');
+        li.className = 'menu__item selector';
+        li.setAttribute('data-vhs-menu-item', COMP_ID);
+        li.innerHTML =
+            '<div class="menu__ico"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg></div>' +
+            '<div class="menu__text">V.H.S.</div>';
+
+        li.addEventListener('click', function () {
+            openVhsActivity();
+        });
+        li.addEventListener('hover:enter', function () {
+            openVhsActivity();
+        });
+
+        var settingsItem = list.querySelector('[data-action="settings"]');
+        if (settingsItem && settingsItem.parentNode === list) {
+            list.insertBefore(li, settingsItem);
+        } else {
+            list.appendChild(li);
+        }
+
+        pushLog('INFO', 'menu', 'inserted into DOM menu list');
+        return true;
+    }
+
     function registerMenuOnce() {
         if (hasMenuItem()) {
             window[MENU_FLAG] = true;
             return true;
         }
-        if (!window.Lampa || !Lampa.Menu || typeof Lampa.Menu.add !== 'function') return false;
-        if (window[MENU_FLAG]) return true;
 
-        try {
-            window[MENU_FLAG] = true;
-            Lampa.Menu.add({
-                title: 'V.H.S.',
-                component: COMP_ID,
-                icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>',
-                onSelect: openVhsActivity
-            });
-            pushLog('INFO', 'menu', 'added to sidebar');
-            return true;
-        } catch (err) {
-            window[MENU_FLAG] = false;
-            pushLog('ERR', 'menu', 'sidebar add failed', err.message || err);
-            return false;
+        var L = window.Lampa;
+        if (L && L.Menu && typeof Lampa.Menu.add === 'function' && !window[MENU_FLAG]) {
+            try {
+                window[MENU_FLAG] = true;
+                L.Menu.add({
+                    title: 'V.H.S.',
+                    component: COMP_ID,
+                    icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></svg>',
+                    onSelect: openVhsActivity
+                });
+                pushLog('INFO', 'menu', 'added via Lampa.Menu.add');
+                return true;
+            } catch (err) {
+                window[MENU_FLAG] = false;
+                pushLog('WARN', 'menu', 'Lampa.Menu.add failed, trying DOM', err.message || err);
+            }
         }
+
+        if (insertMenuDomFallback()) {
+            window[MENU_FLAG] = true;
+            return true;
+        }
+        return false;
     }
 
     function bootstrap() {
         registerComponentOnce();
         registerMenuOnce();
 
+        try {
+            if (window.Lampa && Lampa.Menu && typeof Lampa.Menu.ready === 'function') {
+                Lampa.Menu.ready(function () {
+                    registerMenuOnce();
+                });
+            }
+        } catch (e) {}
+
         if (menuTimer) clearInterval(menuTimer);
         var ticks = 0;
         menuTimer = setInterval(function () {
             ticks++;
             registerComponentOnce();
-            if (hasMenuItem() || ticks >= 25) {
+            if (registerMenuOnce() || ticks >= 30) {
                 clearInterval(menuTimer);
                 menuTimer = null;
             }
