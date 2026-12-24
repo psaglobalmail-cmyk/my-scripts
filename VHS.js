@@ -1,17 +1,17 @@
-/* Video Home Shelf (V.H.S.) v0.0.64 */
+/* Video Home Shelf (V.H.S.) v0.0.65 */
 (function () {
     'use strict';
 
-    var VERSION = '0.0.64';
+    var VERSION = '0.0.65';
     var COMP = 'vhs_shelf';
-    var K_LOGS = 'vhs_v0064_logs';
-    var K_STYLE = 'vhs_v0064_title_style';
-    var K_POLL = 'vhs_v0064_movie_poll';
+    var K_LOGS = 'vhs_v0065_logs';
+    var K_STYLE = 'vhs_v0065_title_style';
+    var K_POLL = 'vhs_v0065_movie_poll';
     var CYCLE_MS = 12000;
     var FOCUS_MS = 260;
 
-    if (window.vhs_v0064_ready) return;
-    window.vhs_v0064_ready = true;
+    if (window.vhs_v0065_ready) return;
+    window.vhs_v0065_ready = true;
 
     var logs = [];
     var artCache = Object.create(null);
@@ -197,16 +197,15 @@
     }
 
     function injectCss() {
-        if (document.getElementById('vhs-v0064-css')) return;
+        if (document.getElementById('vhs-v0065-css')) return;
         var st = document.createElement('style');
-        st.id = 'vhs-v0064-css';
+        st.id = 'vhs-v0065-css';
         st.textContent =
             'body.vhs-active .head{background:linear-gradient(180deg,rgba(7,9,13,.55) 0%,rgba(7,9,13,0) 100%)!important;box-shadow:none!important;backdrop-filter:none!important;z-index:20!important}' +
             'body.vhs-active .head__body{background:transparent!important}' +
             'body.vhs-active .scroll__content{padding:0!important}' +
 
-            '.vhs-wrap{position:relative;background:#080a0e;color:#fff;height:100vh;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;padding-bottom:3.5em;box-sizing:border-box}' +
-            '.vhs-wrap::-webkit-scrollbar{width:6px}.vhs-wrap::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:3px}' +
+            '.vhs-wrap{position:relative;background:transparent;color:#fff;padding-bottom:3.5em;box-sizing:border-box}' +
 
             '.vhs-bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;background:#080a0e}' +
             '.vhs-bg__layer{position:absolute;inset:-3%;background-size:cover;background-position:center 18%;opacity:0;filter:blur(18px) contrast(1.08) saturate(1.14) brightness(1.06);transform:scale(1.06);transition:opacity 1.2s ease,filter 1.2s ease,transform 1.4s ease;will-change:opacity,filter,transform}' +
@@ -217,7 +216,6 @@
             '.vhs-hero__info{max-width:56%}' +
             '.vhs-hero__logo{max-height:118px;max-width:100%;display:block;margin-bottom:.55em;filter:drop-shadow(0 8px 24px rgba(0,0,0,.92))}' +
 
-            /* Кассетные пресеты заголовков */
             '.vhs-hero__title{margin:0 0 .32em;line-height:1.04;text-transform:uppercase}' +
             '.vhs-style-jvc .vhs-hero__title{display:inline-block;font-size:2.55rem;font-weight:900;font-style:italic;letter-spacing:.03em;background:linear-gradient(105deg,#e50914 0 74%,#1b6ef3 74% 100%);color:#fff;padding:.14em .45em .14em .38em;transform:skewX(-8deg);box-shadow:0 8px 24px rgba(0,0,0,.75)}' +
             '.vhs-style-vhs_ru .vhs-hero__title{font-size:2.6rem;font-weight:900;letter-spacing:.08em;color:#f5f7fa;border-left:6px solid #46d369;padding-left:.42em;text-shadow:0 5px 20px rgba(0,0,0,.95)}' +
@@ -234,7 +232,7 @@
             '.vhs-rows{position:relative;z-index:3;margin-top:.2em}' +
             '.vhs-row{padding:.75em 0 .25em}' +
             '.vhs-row__title{margin:0 0 .5em;padding:0 5%;font-size:1.15rem;font-weight:700;text-shadow:0 2px 8px rgba(0,0,0,.85)}' +
-            '.vhs-track{display:flex;gap:.85em;overflow-x:auto;overflow-y:visible;touch-action:pan-x pan-y;scrollbar-width:none;padding:.55em 5% 1.1em}' +
+            '.vhs-track{display:flex;gap:.85em;overflow-x:auto;overflow-y:visible;scrollbar-width:none;padding:.55em 5% 1.1em}' +
             '.vhs-track::-webkit-scrollbar{display:none}' +
 
             '.vhs-card{flex:0 0 162px;cursor:pointer;background:transparent}' +
@@ -352,14 +350,6 @@
             row.innerHTML = '<h2 class="vhs-row__title">' + esc(title) + '</h2><div class="vhs-track"></div>';
             var track = row.querySelector('.vhs-track');
 
-            track.addEventListener('wheel', function (e) {
-                if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-                if (e.shiftKey && e.deltaY) {
-                    track.scrollLeft += e.deltaY;
-                    e.preventDefault();
-                }
-            }, { passive: false });
-
             list.slice(0, 20).forEach(function (m) {
                 var card = document.createElement('div');
                 card.className = 'vhs-card selector';
@@ -374,10 +364,7 @@
                         startCycle();
                     }, FOCUS_MS);
                 };
-                card.addEventListener('focus', function () {
-                    onPick();
-                    try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' }); } catch (e) {}
-                });
+                card.addEventListener('focus', onPick);
                 card.addEventListener('mouseenter', onPick);
                 card.addEventListener('click', function () { openCard(m); });
                 track.appendChild(card);
@@ -446,4 +433,71 @@
             syncBgVisibility(true);
             Lampa.Controller.add('content', {
                 toggle: function () { Lampa.Controller.collectionSet(root); Lampa.Controller.collectionFocus(root.querySelector('.selector') || false, root); },
-                left: function
+                left: function () { Navigator.canmove('left') ? Navigator.move('left') : Lampa.Controller.toggle('menu'); },
+                right: function () { if (Navigator.canmove('right')) Navigator.move('right'); },
+                up: function () { Navigator.canmove('up') ? Navigator.move('up') : Lampa.Controller.toggle('head'); },
+                down: function () { if (Navigator.canmove('down')) Navigator.move('down'); },
+                back: function () { Lampa.Activity.backward(); }
+            });
+            Lampa.Controller.toggle('content');
+            startCycle();
+        };
+        this.pause = function () {
+            stopCycle();
+            syncBgVisibility(false);
+            document.body.classList.remove('vhs-active');
+        };
+        this.stop = function () {
+            stopCycle();
+            syncBgVisibility(false);
+            document.body.classList.remove('vhs-active');
+        };
+        this.render = function () { return root; };
+        this.destroy = function () {
+            alive = false;
+            stopCycle();
+            clearTimeout(focusTimer);
+            syncBgVisibility(false);
+            document.body.classList.remove('vhs-active');
+            root.remove();
+        };
+    }
+
+    function addMenu() {
+        if (!window.$) return;
+        var lists = $('.menu .menu__list');
+        if (!lists.length) return;
+        var ico =
+            '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+            '<rect x="2" y="5" width="20" height="14" rx="2"/>' +
+            '<circle cx="8" cy="12" r="2.2"/><circle cx="16" cy="12" r="2.2"/>' +
+            '<path d="M10.2 12h3.6M6 19l2-3h8l2 3"/>' +
+            '</svg>';
+        lists.each(function () {
+            var list = $(this);
+            if (list.find('.vhs-menu').length) return;
+            var li = $('<li class="menu__item selector vhs-menu"><div class="menu__ico">' + ico + '</div><div class="menu__text">V.H.S.</div></li>');
+            li.on('hover:enter', function () { Lampa.Activity.push({ url: '', title: 'V.H.S.', component: COMP }); });
+            list.append(li);
+        });
+    }
+
+    function watchMenu() {
+        addMenu();
+        if (window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === 'function') {
+            Lampa.Listener.follow('menu', function () { addMenu(); });
+        }
+        if (typeof MutationObserver !== 'undefined' && document.body) {
+            var obs = new MutationObserver(function () { addMenu(); });
+            obs.observe(document.body, { childList: true, subtree: true });
+        }
+    }
+
+    function init() {
+        if (Lampa.Component && Lampa.Component.add && !Lampa.Component.get(COMP)) Lampa.Component.add(COMP, ShelfComponent);
+        watchMenu();
+        log('init', VERSION);
+    }
+
+    if (window.Lampa) (window.appready ? init() : Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') init(); }));
+})();
