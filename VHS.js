@@ -98,7 +98,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
    0.0.85 — темы, POINTS, профиль. */
 (function(w,d){
 'use strict';
-var V='0.6.1',id='vhs_home',L,$,lock=0,logs=[],catalog136=null,nativeBypass=0,nativeSettings=false,nativeHeadOwner=null,vhsLive=null,nativeSettingsSection=false,nativeSettingsAction=false,homeField='vhs98_native_home';
+var V='0.6.2',id='vhs_home',L,$,lock=0,logs=[],catalog136=null,nativeBypass=0,nativeSettings=false,nativeHeadOwner=null,vhsLive=null,nativeSettingsSection=false,nativeSettingsAction=false,homeField='vhs98_native_home';
 if(w.VHS_CORE&&w.VHS_CORE.ver===V)return;
 if(w.VHS_CORE&&w.VHS_CORE.ver){console.warn('VHS: перезапусти Lampa после замены старой версии '+w.VHS_CORE.ver);return;}
 // Keep compatibility helpers local to VHS; do not modify Lampa or global prototypes.
@@ -232,7 +232,7 @@ function combinedRatings(c){
  var q=realRatings(c);aliases(c).concat(c._vhsAliases||[]).forEach(function(a){var v=nativeRatings[a]||{};Object.keys(q).forEach(function(k){if(q[k]==null&&v[k]!=null)q[k]=v[k]})});return q;
 }
 // Cinema Awards: identity-bound public metadata, separate bounded cache. No profile writes.
-var awardDefs61=[['oscar','Оскар'],['globe','Золотой глобус'],['emmy','Эмми'],['bafta','BAFTA'],['cannes','Канны'],['venice','Венеция'],['berlin','Берлин'],['critics','Выбор критиков'],['saturn','Сатурн'],['sag','SAG']];
+var awardDefs61=[['oscar','Оскар'],['globe','Золотой глобус'],['emmy','Эмми'],['bafta','BAFTA'],['cannes','Канны'],['venice','Венеция'],['berlin','Берлин'],['critics','Выбор критиков'],['saturn','Сатурн'],['sag','SAG'],['nika','Ника'],['eagle','Золотой орёл']];
 var cinemaCache61=null,cinemaSave61=0,awardLabels61=Object.create(null),awardLabelKeys61=[];
 function ratingMerge61(a,b){var q={};[a,b].forEach(function(v){Object.keys(v||{}).forEach(function(k){if(v[k]!=null&&isFinite(v[k]))q[k]=v[k]})});return q}
 function cinemaKey61(c){return heroAliases(c).filter(function(k){return /^tmdb:(movie|tv):\d+$/.test(k)})[0]||heroAliases(c).filter(function(k){return /^imdb:(movie|tv):tt\d+$/.test(k)})[0]||''}
@@ -272,6 +272,8 @@ function wikiRatings61(c){
 function awardFamily61(en,ru){
  var s=String(en||'')+' '+String(ru||'');
  if(/International Submission|submission to|shortlist|выдвижени[ея]|представлен.*Оскар/i.test(s))return '';
+ if(/Ника|\bNika Award/i.test(s))return 'nika';
+ if(/Золотой ор[её]л|Golden Eagle Award/i.test(s))return 'eagle';
  if(/BAFTA|British Academy|Британской академ/i.test(s))return 'bafta';
  if(/Academy Award|\bOscars?\b|Оскар/i.test(s))return 'oscar';
  if(/Golden Globe|Золотой глобус/i.test(s))return 'globe';
@@ -299,7 +301,7 @@ function aggregateAwards61(rows,labels){
  if(!r.won&&wins.some(function(w){return r.id===w.id&&sameYear(r,w)&&(!r.person||!w.person||r.person.split(',').some(function(p){return w.person.split(',').indexOf(p)>=0}))}))return;
  var k=[family,r.id,r.won?'w':'n',r.ceremony||r.date||'',r.won?'':r.person].join('|');if(seen[k])return;seen[k]=1;
  var g=groups[family]||(groups[family]={family:family,wins:0,nominations:0,categories:[]});
- if(r.won)g.wins++;else{g.nominations++;var label=awardCaption61(l.ru||l.en);if(label&&g.categories.indexOf(label)<0&&g.categories.length<3)g.categories.push(label)}
+ var label=awardCaption61(l.ru||l.en);if(!g.winLabels)g.winLabels=[];if(!g.nomLabels)g.nomLabels=[];if(r.won){g.wins++;g.winLabels.push(label)}else{g.nominations++;g.nomLabels.push(label);if(label&&g.categories.indexOf(label)<0)g.categories.push(label)}
  });
  return awardDefs61.map(function(a){return groups[a[0]]}).filter(Boolean);
 }
@@ -320,7 +322,7 @@ function enrichCinema61(c,z,update,done){
  function task(){waiting++}
  function patch(v){if(cancelled)return;saveCinema61(k,v);refresh()}
  var base=cinemaSnapshot61(c,z),parts=k.split(':'),ext=z.external_ids||c.external_ids||{},qid=ext.wikidata_id,imdb=String(ext.imdb_id||z.imdb_id||c.imdb_id||'');
- if(k&&parts[0]==='tmdb'&&(!base.ratings.IMDb||!base.ratings['КП']||!!old.cubRatings)&&now-(old.cubAt||0)>7*day&&now-(old.cubTry||0)>15*60e3){
+ if(k&&parts[0]==='tmdb'&&(!base.ratings.IMDb||!base.ratings['КП']||!!old.cubRatings)&&now-(old.cubAt||0)>7*day&&now-(old.cubTry||0)>2*60e3){
  var cub=L.Api&&L.Api.sources&&L.Api.sources.cub;
  if(cub&&typeof cub.list==='function'){
  task();patch({cubTry:now});var settled=false,t=setTimeout(function(){finishCub(null)},3200);
@@ -332,7 +334,7 @@ function enrichCinema61(c,z,update,done){
  try{cub.list({source:'cub',url:'search/'+parts[1]+'?query='+encodeURIComponent(name(c)||name(z)),page:1},finishCub,function(){finishCub(null)})}catch(e){finishCub(null)}
  }
  }
- if(k&&/^Q\d+$/.test(String(qid||''))&&(now-(old.wikiAt||0)>7*day||now-(old.awardsAt||0)>30*day)&&now-(old.wikiTry||0)>15*60e3){
+ if(k&&/^Q\d+$/.test(String(qid||''))&&(now-(old.wikiAt||0)>7*day||now-(old.awardsAt||0)>30*day||old.awardSchema!==62)&&now-(old.wikiTry||0)>2*60e3){
  task();patch({wikiTry:now});
  var api='https://www.wikidata.org/w/api.php?origin=*&format=json&action=wbgetentities&ids=';
  function process(data){
@@ -340,12 +342,12 @@ function enrichCinema61(c,z,update,done){
  if(!claims){log('Cinema · Wikidata недоступна · '+k);complete();return}
  var ids=wikiClaims61(claims,'P345').map(function(s){return wikiValue61(s.mainsnak)});
  if(imdb&&ids.length&&ids.indexOf(imdb)<0){log('Awards · несовпадение IMDb');complete();return}
- var scores=wikiRatings61(claims),rows=wikiAwardRows61(claims),needAwards=now-(old.awardsAt||0)>30*day;
+ var scores=wikiRatings61(claims),rows=wikiAwardRows61(claims),needAwards=(now-(old.awardsAt||0)>30*day||old.awardSchema!==62);
  patch({wikiRatings:ratingMerge61(old.wikiRatings,scores),wikiAt:now});
- if(!needAwards||!rows.length){if(needAwards&&!rows.length)patch({awardsAt:now});complete();return}
+ if(!needAwards||!rows.length){if(needAwards&&!rows.length)patch({awardsAt:now,awardSchema:62});complete();return}
  var idsToLoad=rows.map(function(r){return r.id}).filter(function(x,i,a){return a.indexOf(x)===i&&!awardLabels61[x]}).slice(0,100),labelFailed=false;
  function next(){
- if(cancelled)return;if(!idsToLoad.length){var a=aggregateAwards61(rows,awardLabels61);if(a.length)log('Cinema · награды '+a.length+' групп · '+k);if(!labelFailed)patch({awards:a.length?a:(old.awards||[]),awardsAt:now});else if(a.length&&!old.awards)patch({awards:a});complete();return}
+ if(cancelled)return;if(!idsToLoad.length){var a=aggregateAwards61(rows,awardLabels61);if(a.length)log('Cinema · награды '+a.length+' групп · '+k);if(!labelFailed)patch({awards:a.length?a:(old.awards||[]),awardsAt:now,awardSchema:62});else if(a.length&&!old.awards)patch({awards:a});complete();return}
  var batch=idsToLoad.splice(0,50);stop.push(json61(api+batch.join('|')+'&props=labels&languages=ru%7Cen',function(data){
  if(cancelled)return;if(!data||!data.entities){labelFailed=true;next();return}
  batch.forEach(function(id){var v=data.entities[id],l=v&&v.labels||{};if(!l.ru&&!l.en){labelFailed=true;return}awardLabels61[id]={ru:l.ru&&l.ru.value,en:l.en&&l.en.value};awardLabelKeys61.push(id)});
@@ -357,7 +359,7 @@ function enrichCinema61(c,z,update,done){
  stop.push(json61(api+qid+'&props=claims',process));
  }
  var omdb=String(get('omdb_key61','')||'');
- if(k&&/^tt\d+$/.test(imdb)&&/^[A-Za-z0-9]{6,64}$/.test(omdb)&&now-(old.omdbAt||0)>7*day&&now-(old.omdbTry||0)>15*60e3&&(base.ratings.RT==null||base.ratings.MC==null||!base.awards.length||!base.ratings.IMDb)){
+ if(k&&/^tt\d+$/.test(imdb)&&/^[A-Za-z0-9]{6,64}$/.test(omdb)&&now-(old.omdbAt||0)>7*day&&now-(old.omdbTry||0)>2*60e3&&(base.ratings.RT==null||base.ratings.MC==null||!base.awards.length||!base.ratings.IMDb)){
  task();patch({omdbTry:now});stop.push(json61('https://www.omdbapi.com/?i='+encodeURIComponent(imdb)+'&apikey='+encodeURIComponent(omdb),function(data){
  if(cancelled)return;if(data&&data.Response==='True'&&data.imdbID===imdb){var r=realRatings(data),groups=omdbAwards61(data.Awards);patch({omdbAt:now,omdbRatings:ratingMerge61(old.omdbRatings,r),omdbAwards:groups.length?groups:(old.omdbAwards||[])})}complete();
  }));}
@@ -1526,9 +1528,11 @@ var lab56={dual:false,strict:false};
  });
  });
  }
- function requestModern52(){editorial53(1,false)}
+ function soviet62(c){return +year(c)>=1930&&+year(c)<=1991&&String(c.original_language||'').toLowerCase()==='ru'}
+ function requestSoviet62(n){queueExtra('discover/movie?primary_release_date.gte=1930-01-01&primary_release_date.lte=1991-12-31&with_original_language=ru&sort_by=vote_count.desc&vote_count.gte=10&include_adult=false','Афиша СССР',n,function(a){return a.filter(soviet62)})}
+ function requestModern52(){editorial53(1,false);requestSoviet62(1)}
  function supplement(){
- if(theme==='cartridge'){requestRetro(1);editorial53(1,true)}else requestModern52();
+ if(theme==='cartridge'){requestRetro(1);editorial53(1,true);requestSoviet62(1)}else requestModern52();
  var holiday=seasonalQueries(new Date());
  holiday.forEach(function(q,i){
  queueExtra('search/movie?query='+encodeURIComponent(q[0]),'Сезонное',1,function(a){
@@ -1543,7 +1547,7 @@ var lab56={dual:false,strict:false};
  if(heroRound>=8||extraBusy||extraQueue.length)return;
  var n=++heroRound;
  if(theme==='cartridge'){requestRetro(n);editorial53(n,true);return}
- editorial53(n,false);
+ editorial53(n,false);requestSoviet62(n);
  }
  function family(c){return c.belongs_to_collection&&c.belongs_to_collection.id||c.collection_id}
  function castOf(c){
@@ -2025,14 +2029,14 @@ var lab56={dual:false,strict:false};
  if(theme==='cartridge')return;
  var k=key(c);
  if(heroGeo58.length&&heroGeo58[heroGeo58.length-1].key===k)return;
- heroGeo58.push({key:k,ru:russianHero58(c),media:media(c),series:universe(c)});
+ heroGeo58.push({key:k,ru:russianHero58(c),media:media(c),series:universe(c),soviet:soviet62(c)});
  heroGeo58=heroGeo58.slice(-10);put('hero_geo58',heroGeo58);
  log('Витрина · '+(russianHero58(c)?'RU':'мир')+' · '+media(c)+' · '+name(c)+' · RU '+heroGeo58.filter(function(x){return x.ru}).length+'/'+heroGeo58.length);
  }
  function heroLanes(now){
  function allowed(a){return a.filter(function(c){return cinemaTitle(c)&&heroModeOK(c)&&voteOf(c)!=='no'&&heroRatingOK(c,now)&&media(c)!=='person'})}
  function lane(label,row){return [label,allowed(list(row))]}
- if(theme==='cartridge')return [lane('ВИДЕОПРОКАТ','Ретро: видеопрокат'),lane('КЛАССИКА','Ретро: фильмы'),lane('СЕРИАЛЫ VHS','Ретро: сериалы'),lane('АНИМАЦИЯ VHS','Ретро: анимация'),lane('СЕЗОННОЕ','Сезонное')];
+ if(theme==='cartridge')return [lane('ВИДЕОПРОКАТ','Ретро: видеопрокат'),['КЛАССИКА',allowed(list('Ретро: фильмы').concat(list('Афиша СССР')))],lane('СЕРИАЛЫ VHS','Ретро: сериалы'),lane('АНИМАЦИЯ VHS','Ретро: анимация'),lane('СЕЗОННОЕ','Сезонное')];
  var today=now.toISOString().slice(0,10),recent=new Date(now.getTime()-180*864e5).toISOString().slice(0,10);
  function modern(label,kind,additional){
  var groups=[list('Афиша RU: '+kind),list('Афиша: '+kind),additional||[]],cards=mix(groups);groups.forEach(function(g){cards=uniqueCards(cards.concat(g))});
@@ -2040,7 +2044,7 @@ var lab56={dual:false,strict:false};
  }
  return [modern('СКОРО','ожидаемые',list('Скоро').filter(function(c){return heroDate58(c)>today})),
  modern('ПРЕМЬЕРЫ','премьеры',list('В прокате').filter(function(c){var dt=heroDate58(c);return dt>=recent&&dt<=today})),
- modern('ФИЛЬМЫ','фильмы'),modern('СЕРИАЛЫ','сериалы'),modern('КУЛЬТОВОЕ','культовые'),modern('АНИМАЦИЯ','анимация'),lane('СЕЗОННОЕ','Сезонное')];
+ modern('ФИЛЬМЫ','фильмы'),modern('СЕРИАЛЫ','сериалы'),modern('КУЛЬТОВОЕ','культовые',list('Афиша СССР')),modern('АНИМАЦИЯ','анимация'),lane('СЕЗОННОЕ','Сезонное')];
  }
  function heroCandidate(now,skip){
  var retro=theme==='cartridge',cycleKey='hero_cycle53_'+(retro?'retro':'modern');
@@ -2069,7 +2073,7 @@ var lab56={dual:false,strict:false};
  var different=choice.filter(function(x){return russianHero58(x.c)&&media(x.c)!==lastOrigin.media});
  if(different.length)choice=different;
  }
- options=choice;
+ var sov=options.filter(function(x){return soviet62(x.c)});if(sov.length&&last.length>=8&&!last.some(function(x){return x.soviet}))choice=sov;options=choice;
  }
  }
  if(options.length){var item=options[0];heroCursor=item.next;return item}
@@ -2145,26 +2149,28 @@ var lab56={dual:false,strict:false};
  var iconSerial61=0;
  function medal61(f,nom){
  var paths={oscar:'M12 2a2.1 2.1 0 1 1 0 4.2A2.1 2.1 0 0 1 12 2M8.8 7.3Q12 6.2 15.2 7.3L16 13.5L13.8 15L13.3 25.6H16V28H8V25.6H10.7L10.2 15L8 13.5Z',globe:'M12 2a6.6 6.6 0 1 1 0 13.2A6.6 6.6 0 0 1 12 2M10.7 16h2.6l1.5 8H17v4H7v-4h2.2Z',emmy:'M12 5a4 4 0 1 1 0 8a4 4 0 0 1 0-8M11 14L3 3L6 13L10 19L10 25H7V28H17V25H14V19L18 13L21 3L13 14Z',bafta:'M12 2Q20 2 19 10Q18 19 12 23Q6 19 5 10Q4 2 12 2M7 8Q9 6 11 8L10 10H7ZM13 8Q15 6 17 8V10H14ZM10 15H14L12 17Z',cannes:'M11 27Q16 16 15 3L13 5L13 10L7 5L8 9L13 13L5 10L7 15L12 17L4 16L7 20L11 21L6 24L10 24L8 28Z',venice:'M4 13L2 6L9 10L9 5L14 10L22 7L19 15L17 19H20V22H13L12 27H4V24L7 20L4 17Z',berlin:'M5 10L6 5L10 6L13 3L16 5L16 8L20 10L17 14L18 24H14L13 19L10 23L6 24L7 16L3 15Z',critics:'M12 2L15.2 9.5L23 10.1L17.1 15.5L19 23L12 19L5 23L6.9 15.5L1 10.1L8.8 9.5Z M9 25H15V28H9Z',saturn:'M12 5a7 7 0 1 1 0 14a7 7 0 0 1 0-14M1 18L22 7L23 9L2 20ZM11 20H13V25H17V28H7V25H11Z',sag:'M12 2Q20 2 19 9Q18 16 12 20Q6 16 5 9Q4 2 12 2M8 6L10 8L7 9ZM14 8L16 6L17 9ZM9 13Q12 17 15 13Z M10 21H14V25H18V28H6V25H10Z'};
- var id='medal61_'+(++iconSerial61),metal=midnight&&!nom,fill=metal?'url(#'+id+')':'currentColor';
- return '<svg viewBox="0 0 24 30" aria-hidden="true" focusable="false">'+(metal?'<defs><linearGradient id="'+id+'" x1="0" y1="0" x2="1" y2=".7"><stop offset="0" stop-color="#957139"/><stop offset=".26" stop-color="#fff1b7"/><stop offset=".51" stop-color="#c99a48"/><stop offset=".71" stop-color="#f6dea0"/><stop offset="1" stop-color="#8d602b"/></linearGradient></defs>':'')+'<path fill="'+fill+'" fill-rule="evenodd" d="'+(paths[f]||paths.critics)+'"/></svg>';
+ var id='medal61_'+(++iconSerial61),metal=midnight,fill=metal?'url(#'+id+')':'currentColor';
+ return '<svg viewBox="0 0 24 30" aria-hidden="true" focusable="false">'+(metal?'<defs><linearGradient id="'+id+'" x1="0" y1="0" x2="1" y2=".7"><stop offset="0" stop-color="'+(nom?'#555b62':'#957139')+'"/><stop offset=".26" stop-color="#fff1b7"/><stop offset=".51" stop-color="#c99a48"/><stop offset=".71" stop-color="#f6dea0"/><stop offset="1" stop-color="#8d602b"/></linearGradient></defs>':'')+'<path fill="'+fill+'" fill-rule="evenodd" d="'+(paths[f]||paths.critics)+'"/></svg>';
+ }
+ function ratingLogo62(k){
+ var shapes={IMDb:'<rect x="1" y="4" width="46" height="24" rx="4"/><text x="24" y="21" text-anchor="middle" font-size="15" font-weight="900" fill="#161616">IMDb</text>', 'КП':'<circle cx="24" cy="16" r="14"/><g fill="#161616"><circle cx="24" cy="16" r="2.5"/><circle cx="24" cy="7" r="4"/><circle cx="33" cy="16" r="4"/><circle cx="24" cy="25" r="4"/><circle cx="15" cy="16" r="4"/></g>', MC:'<circle cx="24" cy="16" r="14"/><text x="24" y="22" text-anchor="middle" font-size="21" font-style="italic" font-weight="900" fill="#161616">m</text>', RT:'<path d="M24 9C8 2 4 16 11 25Q24 35 37 25C44 16 40 2 24 9Z"/><path d="M24 10L15 3L24 5L29 0L30 6L37 4L29 11Z" fill="#161616"/>', TMDB:'<rect x="1" y="5" width="46" height="22" rx="4"/><text x="24" y="21" text-anchor="middle" font-size="12" font-weight="700" fill="#161616">TMDB</text>'};
+ return '<svg viewBox="0 0 48 32" aria-hidden="true" fill="currentColor">'+shapes[k]+'</svg>';
  }
  function paintCinema61(data){
- awards.empty();var groups=(data.awards||[]).filter(function(g){return g&&(g.wins>0||g.nominations>0)&&awardDefs61.some(function(a){return a[0]===g.family})}).slice().sort(function(a,b){return (b.wins>0)-(a.wins>0)||awardDefs61.map(function(x){return x[0]}).indexOf(a.family)-awardDefs61.map(function(x){return x[0]}).indexOf(b.family)}).slice(0,5);
- var q=data.ratings||{},ratingList=[['IMDb','IMDb'],['КП','КП'],['RT','RT'],['MC','Metacritic']];
- if(!groups.length&&!ratingList.some(function(a){return q[a[0]]!=null})){awards.hide();return}
- if(groups.length){var row=el('div','awardRow61',awards);
- groups.forEach(function(g){var label=awardDefs61.filter(function(a){return a[0]===g.family})[0][1],group=el('div','awardGroup61',row),icons=el('div','awardIcons61',group);
- group.attr('aria-label',label+' · награды '+g.wins+' · номинации без победы '+g.nominations).attr('title',label+(g.categories&&g.categories.length?' · '+g.categories.join(' · '):''));
- function amount(n,nom){if(!n)return;var box=nom?el('span','nom61',icons):icons;box.append(medal61(g.family,nom));if(n>3||n>1&&(g.wins+g.nominations>4||groups.length>=4))el('span','count61',box,'×'+n);else if(n>1){for(var i=1;i<n;i++)el('span','repeat61',box).html(medal61(g.family,nom));el('span','count61 smallCount61',box,'×'+n).hide()}}
- amount(g.wins,false);amount(g.nominations,true);el('span','awardName61',group,label);if(g.nominations&&g.categories&&g.categories.length)el('span','awardCaption61',group,g.categories.slice(0,2).join(' · '));
+ awards.empty();var groups=(data.awards||[]).filter(function(g){return g&&(g.wins>0||g.nominations>0)&&awardDefs61.some(function(a){return a[0]===g.family})});
+ var q=data.ratings||{},ratingList=['IMDb','КП','RT','MC'];if(!ratingList.some(function(k){return q[k]!=null})&&q.TMDB!=null)ratingList.push('TMDB');
+ var compact=w.innerWidth<=950||w.innerHeight>w.innerWidth, width=h[0].clientWidth*.42, unit=Math.max(13,w.innerWidth*.01), capacity=Math.max(2,Math.floor(width/(unit*4.2)))*2;
+ var total=groups.reduce(function(n,g){return n+g.wins+g.nominations},0),grouped=compact||total>capacity;
+ if(groups.length){var row=el('div','awardRow61',awards);groups.forEach(function(g){var label=awardDefs61.filter(function(a){return a[0]===g.family})[0][1];
+ function amount(n,nom,labels){if(!n)return;var count=grouped?1:n;for(var i=0;i<count;i++){var tile=el('div','awardGroup61'+(nom?' nom62':''),row),icons=el('div','awardIcons61',tile);icons.append(medal61(g.family,nom));if(grouped&&n>1)el('span','count61',icons,'×'+n);if(!compact)el('span','awardCaption61',tile,grouped?label:(labels&&labels[i]||label));tile.attr('title',label+(nom?' · номинация':' · победа'));}}
+ amount(g.wins,false,g.winLabels);amount(g.nominations,true,g.nomLabels||g.categories);
  });}
- var rate=el('div','ratings61',awards);
- ratingList.forEach(function(a){var k=a[0],n=q[k];if(n==null||!isFinite(n))return;var tile=el('div','rate61',rate).attr('data-source',k);el('span','rateLogo61',tile,a[1]);el('span','rateNum61',tile,k==='RT'?Math.round(n)+'%':k==='MC'?String(Math.round(n)):Number(n).toFixed(1));tile.attr('title',a[1]+' '+(k==='MC'?n+'/100':k==='RT'?n+'%':Number(n).toFixed(1)+'/10'))});
- if(!rate.children().length)rate.remove();awards.show();
+ var rate=el('div','ratings61',awards);ratingList.forEach(function(k){var n=q[k];if(n==null||!isFinite(n))return;var tile=el('div','rate61',rate).attr('data-source',k);el('span','rateLogo61',tile).html(ratingLogo62(k));el('span','rateNum61',tile,k==='RT'?Math.round(n)+'%':k==='MC'?String(Math.round(n)):Number(n).toFixed(1));tile.attr('title',k+' '+n)});
+ if(!rate.children().length)rate.remove();awards.toggle(!!awards.children().length);
  }
 
  var pendingSince=0;
- function fitTitle57(){var n=title[0];if(!n||title.hasClass('logo51'))return;n.style.removeProperty('font-size');var base=parseFloat(w.getComputedStyle(n).fontSize)||40, line,limit=Math.max(48,Math.min(h[0].clientHeight*.36,base*3.48));for(var size=base;size>=18;size-=2){n.style.setProperty('font-size',size+'px','important');line=parseFloat(w.getComputedStyle(n).lineHeight)||size*1.16;if(n.scrollHeight<=Math.min(limit,line*3+size*.22)+2)break}}
+ function fitTitle57(){var n=title[0];if(!n||title.hasClass('logo51'))return;n.style.removeProperty('font-size');var base=Math.max(32,h[0].clientWidth*.045), line,limit=Math.max(48,Math.min(h[0].clientHeight*.36,base*3.48));for(var size=base;size>=18;size-=2){n.style.setProperty('font-size',size+'px','important');line=parseFloat(w.getComputedStyle(n).lineHeight)||size*1.16;if(n.scrollHeight<=Math.min(limit,line*3+size*.22)+2)break}}
  var detailCache={},detailIds=[],logoCache58={},logoKeys58=[];
  function prepareMetadata60(c,valid,done){
  var alias=heroAliases(c).filter(function(a){return /^tmdb:(movie|tv):[0-9]+$/.test(a)})[0];
@@ -2175,7 +2181,7 @@ var lab56={dual:false,strict:false};
  if(img){img.onload=img.onerror=null;if(img!==readyLogo)img.removeAttribute('src');img=null}
  if(valid())done({detail:z,logo:readyLogo||null,lang:readyLang,cinema:extra});
  }
- function finish(logo,lang){if(finished)return;visualReady=true;readyLogo=logo;readyLang=lang;if(extraReady)complete()}
+ function finish(logo,lang){if(finished)return;visualReady=true;readyLogo=logo;readyLang=lang;if(extraReady)complete();else setTimeout(complete,450)}
  function cancel(){if(stopExtra)stopExtra();if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(attemptTimer);if(img){img.onload=img.onerror=null;img.removeAttribute('src');img=null}}
  deadline=setTimeout(complete,6500);
  function logoChoices(z){
@@ -2247,7 +2253,7 @@ var lab56={dual:false,strict:false};
  if(age)el('span','chip5',meta,age);
  var cinema=prepared.cinema||cinemaSnapshot61(c,z),ratings=cinema.ratings,heroRate=ratings.IMDb||ratings['КП']||ratings.TMDB;
  meta.attr('title',Object.keys(ratings).filter(function(k){return ratings[k]!=null}).map(function(k){return k+' '+ratings[k]}).join(' · '));
- if(!ratings.IMDb&&!ratings['КП']&&heroRate)el('span','',meta,Number(heroRate).toFixed(1)).attr('title','TMDB');
+ 
  paintCinema61(cinema);
  }
 
@@ -2631,7 +2637,7 @@ var lab56={dual:false,strict:false};
  btn(head,'Назад',function(){settingsFocus='credits';draw('system')});el('h2','',head,'История VHS');
  var control=btn(head,'Пауза',function(){if(roll[0].scrollTop+roll[0].clientHeight>=roll[0].scrollHeight-2)roll[0].scrollTop=0;creditsPaused56=!creditsPaused56;control.text(creditsPaused56?'Продолжить':'Пауза')},'creditsPause56');
  var roll=el('div','creditsRoll56',frame).attr({'aria-label':'История обновлений','tabindex':'0'}),body=el('div','creditsBody56',roll);
- var releases=[['0.6.1','Cinema Awards','Награды и номинации, IMDb, КП, RT и Metacritic, три оформления, кеш метаданных и компактные индикаторы кадров.'],['0.6.0','Цельная витрина','Предзагрузка кадра и логотипа, единая смена сцены, витрина в простое, удаление эксперимента с видео, упрощение настроек.'],['0.5.9','Stability','Ограничение фоновых задач, защита таймеров и сетевых обработчиков, освобождение изображений, диагностика очереди.'],['0.5.8','Российская афиша','Российская афиша, баланс витрины, премьеры, контроль 4K, оригинальные логотипы и положение кнопки.'],['0.5.7','Cinema Repair','Защита таймера витрины, адаптивный заголовок, стеклянные индикаторы и кнопка.'],['0.5.6','Dual Cinema','Два независимых источника, экспериментальная живая витрина, история версий, тематическая прокрутка.'],['0.5.5','Личный каталог','Бесплатные списки Lampa, уточнение расчёта POINTS, настройки полок.'],['0.5.4','Профиль','Короткометражки, мини-сериалы, диагностика библиотеки и минут.'],['0.5.3','Связь с Lampa','Работа над статусами и прокруткой, сохранение персонального вкуса.'],['0.4.2','Графика','Шрифты, собственные темы, настройка полок.'],['0.3.4','Самостоятельность','Работа над самостоятельным каталогом VHS и отказом от сторонней главной.'],['0.2.x','Киноафиша','4K-витрина, выбор кадров и экспериментальные темы.'],['0.1.x','Видеопрокат','Три оформления, кассеты, очки, персональная подборка.'],['0.0.x','Video Home Shelf','Первая домашняя видеополка.']];
+ var releases=[['0.6.2','Cinema Awards refinement','Адаптивные награды, подписи, рейтинги и советская классика.'],['0.6.1','Cinema Awards','Награды и номинации, IMDb, КП, RT и Metacritic, три оформления, кеш метаданных и компактные индикаторы кадров.'],['0.6.0','Цельная витрина','Предзагрузка кадра и логотипа, единая смена сцены, витрина в простое, удаление эксперимента с видео, упрощение настроек.'],['0.5.9','Stability','Ограничение фоновых задач, защита таймеров и сетевых обработчиков, освобождение изображений, диагностика очереди.'],['0.5.8','Российская афиша','Российская афиша, баланс витрины, премьеры, контроль 4K, оригинальные логотипы и положение кнопки.'],['0.5.7','Cinema Repair','Защита таймера витрины, адаптивный заголовок, стеклянные индикаторы и кнопка.'],['0.5.6','Dual Cinema','Два независимых источника, экспериментальная живая витрина, история версий, тематическая прокрутка.'],['0.5.5','Личный каталог','Бесплатные списки Lampa, уточнение расчёта POINTS, настройки полок.'],['0.5.4','Профиль','Короткометражки, мини-сериалы, диагностика библиотеки и минут.'],['0.5.3','Связь с Lampa','Работа над статусами и прокруткой, сохранение персонального вкуса.'],['0.4.2','Графика','Шрифты, собственные темы, настройка полок.'],['0.3.4','Самостоятельность','Работа над самостоятельным каталогом VHS и отказом от сторонней главной.'],['0.2.x','Киноафиша','4K-витрина, выбор кадров и экспериментальные темы.'],['0.1.x','Видеопрокат','Три оформления, кассеты, очки, персональная подборка.'],['0.0.x','Video Home Shelf','Первая домашняя видеополка.']];
  releases.forEach(function(v){var card=el('article','creditsEntry56',body);el('small','',card,v[0]);el('h3','',card,v[1]);el('p','',card,v[2])});
  creditsPaused56=false;creditsTimer56=setInterval(function(){if(!active||d.hidden||creditsPaused56)return;var e=roll[0];if(e.scrollTop+e.clientHeight>=e.scrollHeight-2){creditsPaused56=true;control.text('Сначала');return}e.scrollTop+=1},35);
  roll.on('wheel touchstart',function(){creditsPaused56=true;control.text('Продолжить')});
@@ -2842,6 +2848,6 @@ function boot(){
 }
 var foundationStyle=d.createElement('style');foundationStyle.textContent='.vh98 .hero86 .copy86 h1:not(.logo51){line-height:1.16!important;padding:.06em .12em .12em 0!important;box-sizing:content-box!important;letter-spacing:-.025em!important;overflow-wrap:break-word}';(d.head||d.documentElement).appendChild(foundationStyle);
 var repair57=d.createElement('style');repair57.textContent="\n.vh98 .hero86 .copy86 h1:not(.logo51){display:block!important;flex:0 0 auto!important;height:auto!important;min-height:0!important;max-height:none!important;overflow:hidden!important;white-space:normal!important;overflow-wrap:break-word!important;-webkit-line-clamp:unset!important;line-height:1.16!important;padding:.06em .12em .12em 0!important;box-sizing:border-box!important;text-overflow:clip!important}\n.vh98[data-v] .hero86 .copy86{padding-bottom:clamp(12px,2.4vh,40px)!important}.vh98[data-v=cassette] .hero86 .logoTranslation58{order:1;font-family:VHSNoto,sans-serif;font-size:clamp(12px,.9vw,28px);line-height:1.28;margin:0 0 .45em;color:#eeeeef;text-shadow:0 2px 6px #000b;font-weight:500;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.vh98 .hero86 .dots98{bottom:clamp(22px,3.8vh,64px)!important;background:none!important;border:0!important;gap:.55em!important;padding:0!important}\n.vh98 .hero86 .dots98 span{width:.58em!important;height:.58em!important;border-radius:50%!important;background:linear-gradient(155deg,#ffffff55,#ffffff12)!important;border:1px solid #ffffff65!important;box-shadow:inset 0 1px 2px #ffffff80!important;opacity:.8!important}\n.vh98 .hero86 .dots98 span.lit{background:radial-gradient(circle at 35% 25%,#fff,var(--tone,#fff) 60%,#ffffff66)!important;box-shadow:0 0 .6em var(--tone,#fff),inset 0 1px 2px #fff!important;opacity:1!important}\n.vh98[data-v=cassette] .hero86 .actions300 button.glass109-main:not(.focus):not(:focus-visible),.vh98[data-v=mono] .hero86 .actions300 button.glass109-main:not(.focus):not(:focus-visible){background:linear-gradient(155deg,#ffffff35 0%,#ffffff0b 42%,#ffffff1c 100%)!important;background-color:#0002!important;border:1px solid #ffffff65!important;box-shadow:inset 0 1px 1px #ffffffb0,inset 0 -1px 1px #ffffff35,0 4px 14px #0005!important;backdrop-filter:blur(12px)!important;-webkit-backdrop-filter:blur(12px)!important;color:#fff!important}\n@media(max-width:700px){.vh98[data-v] .hero86 .copy86{padding-bottom:1.75em!important}.vh98 .hero86 .dots98{bottom:.8em!important}}\n";(d.head||d.documentElement).appendChild(repair57);
-var awardsStyle61=d.createElement('style');awardsStyle61.textContent="/* Cinema Awards — isolated from the existing controls, responsive and GPU-light. */\n.vh98 .hero86 .actions300 .dots98{position:static!important;inset:auto!important;margin:0 0 0 .45em!important;display:flex;align-items:center;gap:.45em!important;transform:none!important;padding:0!important;flex:none;pointer-events:none}\n.vh98 .hero86 .actions300 .dots98 span{width:.36em!important;height:.36em!important;transform:none!important}\n.vh98 .hero86 .cinema61{position:absolute;z-index:5;right:5.2%;bottom:clamp(12px,2.4vh,40px);width:43%;max-width:48em;display:flex;flex-direction:column;align-items:flex-end;justify-content:flex-end;gap:clamp(8px,1.4vh,25px);pointer-events:none;text-shadow:0 1px 5px #000,0 2px 12px #000b;font-family:VHSNoto,sans-serif;font-size:clamp(13px,1vw,32px);box-sizing:border-box}\n.vh98 .hero86 .cinema61:before{content:'';position:absolute;z-index:-1;inset:-35% -12% -24% -12%;background:radial-gradient(ellipse at 70% 72%,#080a0eb5,transparent 71%);pointer-events:none}\n.vh98 .hero86 .cinema61 .awardRow61,.vh98 .hero86 .cinema61 .ratings61{display:flex;justify-content:flex-end;align-items:flex-end;max-width:100%;gap:clamp(9px,1.15vw,36px)}\n.vh98 .hero86 .cinema61 .awardRow61{width:100%;align-items:flex-start;gap:clamp(7px,.8vw,28px)}\n.vh98 .hero86 .cinema61 .awardGroup61{min-width:5.1em;max-width:32%;flex:0 1 auto;display:flex;flex-direction:column;align-items:center;gap:.2em;color:#e5c27b}\n.vh98 .hero86 .cinema61 .awardIcons61{display:flex;align-items:center;gap:.15em;white-space:nowrap;line-height:1;color:inherit}\n.vh98 .hero86 .cinema61 svg{height:3.05em;width:2.12em;display:block;flex:none;filter:drop-shadow(0 1px 2px #0009)}\n.vh98 .hero86 .cinema61 .awardIcons61 .nom61{color:#c3c4c6;opacity:.63;display:flex;align-items:center;gap:.15em;margin-left:.15em}\n.vh98 .hero86 .cinema61 .awardIcons61 .nom61 svg{height:2.75em;width:1.95em}\n.vh98 .hero86 .cinema61 .awardIcons61 .count61{font-size:.85em;font-weight:600;letter-spacing:-.03em}\n.vh98 .hero86 .cinema61 .awardName61{font-size:.77em;font-weight:600;line-height:1.2;color:#eeebe6;white-space:normal;text-align:center;max-width:100%;overflow-wrap:break-word}\n.vh98 .hero86 .cinema61 .awardCaption61{font-size:.76em;color:#dedddd;opacity:.8;text-align:center;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-width:11em;overflow-wrap:break-word;text-transform:none}\n.vh98 .hero86 .cinema61 .rate61{display:flex;flex-direction:column;align-items:center;justify-content:end;white-space:nowrap;gap:.18em;min-width:2.8em;font-variant-numeric:tabular-nums;color:#f5f3ed}\n.vh98 .hero86 .cinema61 .rateLogo61{font-weight:800;letter-spacing:-.035em;font-size:.92em;line-height:1.1;color:#e7dfd0}\n.vh98 .hero86 .cinema61 .rateNum61{font-size:1.12em;line-height:1.1;font-weight:600;letter-spacing:-.02em;color:#fff}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=IMDb] .rateLogo61{color:#f4cd69}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=КП] .rateLogo61{color:#f2a76e}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=RT] .rateLogo61{color:#ff958b}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=MC] .rateLogo61{color:#b4dbae}\n.vh98[data-v=mono] .cinema61:before{background:radial-gradient(ellipse at 70% 72%,#000c,transparent 71%)}\n.vh98[data-v=mono] .cinema61 .awardGroup61,.vh98[data-v=mono] .cinema61 .awardName61,.vh98[data-v=mono] .cinema61 .rateLogo61{color:white}\n.vh98[data-v=mono] .cinema61 svg{filter:none}\n.vh98[data-v=cartridge] .cinema61 .awardGroup61{color:#e6d6aa}\n.vh98[data-v=cartridge] .cinema61 .rate61{background:#e2d9bf;border:1px solid #aeb8bf;color:#25496c;box-shadow:0 1px 3px #0007;border-radius:1px;padding:.18em .34em .26em;text-shadow:none;transform:rotate(-1deg);font-family:'VHS Typed',monospace}\n.vh98[data-v=cartridge] .cinema61 .rateLogo61,.vh98[data-v=cartridge] .cinema61 .rateNum61{color:#24496b;line-height:1.1}\n.vh98[data-v=cartridge] .cinema61 .rateLogo61{border:1px solid #24496b;padding:.08em .23em}\n/* Use the open button line on compact screens, instead of overlaying the description. */\n@media (max-width:950px),(orientation:portrait){\n .vh98 .hero86 .cinema61{position:relative;right:auto;bottom:auto;width:100%;max-width:100%;gap:.3em;flex-direction:row;align-items:center;justify-content:space-between;font-size:clamp(12px,2.6vw,15px);order:3;margin:0 0 .6em;min-height:0}\n .vh98 .hero86 .cinema61:before{display:none}\n .vh98 .hero86 .cinema61 .awardRow61,.vh98 .hero86 .cinema61 .ratings61{gap:.65em;flex-wrap:wrap;justify-content:flex-start}\n .vh98 .hero86 .cinema61 .awardRow61{width:auto;min-width:0;flex:0 1 auto}\n .vh98 .hero86 .cinema61 .awardGroup61{min-width:0;max-width:none;gap:0}\n .vh98 .hero86 .cinema61 .awardGroup61:nth-child(n+4){display:none}\n .vh98 .hero86 .cinema61 svg,.vh98 .hero86 .cinema61 .awardIcons61 .nom61 svg{height:1.8em;width:1.25em}\n .vh98 .hero86 .cinema61 .awardName61,.vh98 .hero86 .cinema61 .awardCaption61{display:none}\n .vh98 .hero86 .cinema61 .awardIcons61 .repeat61{display:none}\n .vh98 .hero86 .cinema61 .awardIcons61 .smallCount61{display:inline!important}\n .vh98 .hero86 .cinema61 .rate61{min-width:0;gap:.1em}\n .vh98 .hero86 .cinema61 .rateLogo61{font-size:.86em}\n .vh98 .hero86 .cinema61 .rateNum61{font-size:1.08em}\n}\n";(d.head||d.documentElement).appendChild(awardsStyle61);
+var awardsStyle61=d.createElement('style');awardsStyle61.textContent="/* Cinema Awards — isolated from the existing controls, responsive and GPU-light. */\n.vh98 .hero86 .actions300 .dots98{position:static!important;inset:auto!important;margin:0 0 0 .45em!important;display:flex;align-items:center;gap:.45em!important;transform:none!important;padding:0!important;flex:none;pointer-events:none}\n.vh98 .hero86 .actions300 .dots98 span{width:.36em!important;height:.36em!important;transform:none!important}\n.vh98 .hero86 .cinema61{position:absolute;z-index:5;right:5.2%;bottom:clamp(12px,2.4vh,40px);width:43%;max-width:48em;display:flex;flex-direction:column;align-items:flex-end;justify-content:flex-end;gap:clamp(8px,1.4vh,25px);pointer-events:none;text-shadow:0 1px 5px #000,0 2px 12px #000b;font-family:VHSNoto,sans-serif;font-size:clamp(13px,1vw,32px);box-sizing:border-box}\n.vh98 .hero86 .cinema61:before{content:'';position:absolute;z-index:-1;inset:-35% -12% -24% -12%;background:radial-gradient(ellipse at 70% 72%,#080a0eb5,transparent 71%);pointer-events:none}\n.vh98 .hero86 .cinema61 .awardRow61,.vh98 .hero86 .cinema61 .ratings61{display:flex;justify-content:flex-end;align-items:flex-end;max-width:100%;gap:clamp(9px,1.15vw,36px)}\n.vh98 .hero86 .cinema61 .awardRow61{width:100%;align-items:flex-start;gap:clamp(7px,.8vw,28px)}\n.vh98 .hero86 .cinema61 .awardGroup61{min-width:5.1em;max-width:32%;flex:0 1 auto;display:flex;flex-direction:column;align-items:center;gap:.2em;color:#e5c27b}\n.vh98 .hero86 .cinema61 .awardIcons61{display:flex;align-items:center;gap:.15em;white-space:nowrap;line-height:1;color:inherit}\n.vh98 .hero86 .cinema61 svg{height:3.05em;width:2.12em;display:block;flex:none;filter:drop-shadow(0 1px 2px #0009)}\n.vh98 .hero86 .cinema61 .awardIcons61 .nom61{color:#c3c4c6;opacity:.63;display:flex;align-items:center;gap:.15em;margin-left:.15em}\n.vh98 .hero86 .cinema61 .awardIcons61 .nom61 svg{height:2.75em;width:1.95em}\n.vh98 .hero86 .cinema61 .awardIcons61 .count61{font-size:.85em;font-weight:600;letter-spacing:-.03em}\n.vh98 .hero86 .cinema61 .awardName61{font-size:.77em;font-weight:600;line-height:1.2;color:#eeebe6;white-space:normal;text-align:center;max-width:100%;overflow-wrap:break-word}\n.vh98 .hero86 .cinema61 .awardCaption61{font-size:.76em;color:#dedddd;opacity:.8;text-align:center;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-width:11em;overflow-wrap:break-word;text-transform:none}\n.vh98 .hero86 .cinema61 .rate61{display:flex;flex-direction:column;align-items:center;justify-content:end;white-space:nowrap;gap:.18em;min-width:2.8em;font-variant-numeric:tabular-nums;color:#f5f3ed}\n.vh98 .hero86 .cinema61 .rateLogo61{font-weight:800;letter-spacing:-.035em;font-size:.92em;line-height:1.1;color:#e7dfd0}\n.vh98 .hero86 .cinema61 .rateNum61{font-size:1.12em;line-height:1.1;font-weight:600;letter-spacing:-.02em;color:#fff}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=IMDb] .rateLogo61{color:#f4cd69}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=КП] .rateLogo61{color:#f2a76e}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=RT] .rateLogo61{color:#ff958b}\n.vh98[data-v=cassette] .cinema61 .rate61[data-source=MC] .rateLogo61{color:#b4dbae}\n.vh98[data-v=mono] .cinema61:before{background:radial-gradient(ellipse at 70% 72%,#000c,transparent 71%)}\n.vh98[data-v=mono] .cinema61 .awardGroup61,.vh98[data-v=mono] .cinema61 .awardName61,.vh98[data-v=mono] .cinema61 .rateLogo61{color:white}\n.vh98[data-v=mono] .cinema61 svg{filter:none}\n.vh98[data-v=cartridge] .cinema61 .awardGroup61{color:#e6d6aa}\n.vh98[data-v=cartridge] .cinema61 .rate61{background:#e2d9bf;border:1px solid #aeb8bf;color:#25496c;box-shadow:0 1px 3px #0007;border-radius:1px;padding:.18em .34em .26em;text-shadow:none;transform:rotate(-1deg);font-family:'VHS Typed',monospace}\n.vh98[data-v=cartridge] .cinema61 .rateLogo61,.vh98[data-v=cartridge] .cinema61 .rateNum61{color:#24496b;line-height:1.1}\n.vh98[data-v=cartridge] .cinema61 .rateLogo61{border:1px solid #24496b;padding:.08em .23em}\n/* Use the open button line on compact screens, instead of overlaying the description. */\n@media (max-width:950px),(orientation:portrait){\n .vh98 .hero86 .cinema61{position:relative;right:auto;bottom:auto;width:100%;max-width:100%;gap:.3em;flex-direction:row;align-items:center;justify-content:space-between;font-size:clamp(12px,2.6vw,15px);order:3;margin:0 0 .6em;min-height:0}\n .vh98 .hero86 .cinema61:before{display:none}\n .vh98 .hero86 .cinema61 .awardRow61,.vh98 .hero86 .cinema61 .ratings61{gap:.65em;flex-wrap:wrap;justify-content:flex-start}\n .vh98 .hero86 .cinema61 .awardRow61{width:auto;min-width:0;flex:0 1 auto}\n .vh98 .hero86 .cinema61 .awardGroup61{min-width:0;max-width:none;gap:0}\n .vh98 .hero86 .cinema61 .awardGroup61:nth-child(n+4){display:none}\n .vh98 .hero86 .cinema61 svg,.vh98 .hero86 .cinema61 .awardIcons61 .nom61 svg{height:1.8em;width:1.25em}\n .vh98 .hero86 .cinema61 .awardName61,.vh98 .hero86 .cinema61 .awardCaption61{display:none}\n .vh98 .hero86 .cinema61 .awardIcons61 .repeat61{display:none}\n .vh98 .hero86 .cinema61 .awardIcons61 .smallCount61{display:inline!important}\n .vh98 .hero86 .cinema61 .rate61{min-width:0;gap:.1em}\n .vh98 .hero86 .cinema61 .rateLogo61{font-size:.86em}\n .vh98 .hero86 .cinema61 .rateNum61{font-size:1.08em}\n}\n";awardsStyle61.textContent+="\n.vh98 .hero86 .cinema61{width:42%;max-width:none;right:4.8%}\n.vh98 .hero86 .cinema61 .awardRow61{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.45em .65em}\n.vh98 .hero86 .cinema61 .awardGroup61{min-width:3.5em;max-width:5.5em;flex:0 0 3.5em}\n.vh98 .hero86 .cinema61 .awardCaption61{font-size:.72em;line-height:1.15;max-width:100%;overflow-wrap:break-word}\n.vh98 .hero86 .cinema61 .nom62{opacity:.62;filter:grayscale(1)}\n.vh98 .hero86 .cinema61 .rate61{flex-direction:row;align-items:center;gap:.25em;background:none;border:0;box-shadow:none;padding:0;transform:none}\n.vh98 .hero86 .cinema61 .rateLogo61{border:0;padding:0;color:#e9e9e9}\n.vh98 .hero86 .cinema61 .rateLogo61 svg{width:2.1em;height:1.4em}\n.vh98 .hero86 .cinema61 .rateNum61{font-weight:300;font-size:1.2em}\n.vh98[data-v=cartridge] .hero86 .cinema61 .awardGroup61,.vh98[data-v=cartridge] .hero86 .cinema61 .rateLogo61,.vh98[data-v=cartridge] .hero86 .cinema61 .rateNum61{color:#699bd0}\n.vh98[data-v=cartridge] .hero86 .cinema61 .awardIcons61 svg path{fill:none;stroke:currentColor;stroke-width:.7;stroke-linejoin:round}\n.vh98[data-v=cartridge] .hero86 .cinema61 .nom62{filter:none;opacity:.48}\n@media(max-width:950px),(orientation:portrait){.vh98 .hero86 .cinema61{width:100%;right:auto;flex-wrap:wrap}.vh98 .hero86 .cinema61 .awardGroup61{flex:0 0 auto;min-width:0;max-width:none}.vh98 .hero86 .cinema61 .awardGroup61:nth-child(n+4){display:flex}.vh98 .hero86 .cinema61 .awardRow61{justify-content:flex-start}.vh98 .hero86 .cinema61 .rateLogo61 svg{height:1.2em;width:1.8em}}\n";(d.head||d.documentElement).appendChild(awardsStyle61);
  w.VHS_CORE={ver:V,open:open,componentId:id,diagnostics:function(){return logs.slice()}};boot();
 })(window,document);
