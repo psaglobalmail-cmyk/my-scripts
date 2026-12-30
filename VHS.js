@@ -98,9 +98,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
    0.0.85 — темы, POINTS, профиль. */
 (function(w,d){
 'use strict';
-var V='0.6.9.1',id='vhs_home',L,$,lock=0,logs=[],catalog136=null,nativeBypass=0,nativeSettings=false,nativeHeadOwner=null,vhsLive=null,nativeSettingsSection=false,nativeSettingsAction=false,homeField='vhs98_native_home';
+var V='0.6.9.2',id='vhs_home',L,$,lock=0,logs=[],catalog136=null,nativeBypass=0,nativeSettings=false,nativeHeadOwner=null,vhsLive=null,nativeSettingsSection=false,nativeSettingsAction=false,homeField='vhs98_native_home';
 if(w.VHS_CORE&&w.VHS_CORE.ver===V)return;
-if(w.VHS_CORE&&w.VHS_CORE.ver){console.warn('VHS: перезапусти Lampa после замены старой версии '+w.VHS_CORE.ver);return;}
+w.VHS_LAST_LOADED=V;console.info('[VHS] Получен код '+V);
+if(w.VHS_CORE&&w.VHS_CORE.ver){console.warn('[VHS] Получен '+V+', но активен '+w.VHS_CORE.ver+'. Требуется полный перезапуск.');return;}
 // Keep compatibility helpers local to VHS; do not modify Lampa or global prototypes.
 function assign136(target){for(var i=1;i<arguments.length;i++){var o=arguments[i];if(o)Object.keys(o).forEach(function(k){target[k]=o[k]})}return target}
 function findIndex136(a,fn){for(var i=0;i<a.length;i++){if(fn(a[i],i,a))return i}return -1}
@@ -791,6 +792,7 @@ function installHome(){
  var now=Date.now();if(lastPulse66&&now-lastPulse66>750){diag66.lag++;diag66.lagMax=Math.max(diag66.lagMax,now-lastPulse66-500)}lastPulse66=now;
  catalog136.wake();
  if(page!=='home'||r[0].scrollTop>40)artSoon();
+ if(page==='pick')return;
  if(metaRunning66||cloudBusy66||dualBusy66)return;
  if(heroMetaWake66&&showcase69()&&!heroBusy66&&!catalog136.busy()&&!artRunning&&!baseBusy66&&!extraBusy&&!runtimeBusy51){var f=heroMetaWake66;heroMetaWake66=null;f();return}
  if(r[0].scrollTop>40&&shelfWake66&&shelfWake66())return;
@@ -1232,7 +1234,7 @@ function installHome(){
  }
  function pumpArt(){
  sweepArt();
- if(!canWork66()||heroBusy66||metaRunning66||cloudBusy66||dualBusy66||catalog136.busy())return;
+ if(!canWork66()||(page!=='pick'&&(heroBusy66||metaRunning66||cloudBusy66||dualBusy66||catalog136.busy())))return;
  trimArt66();artJobs.forEach(function(j){if(!j.done&&!j.running&&!j.ready&&visibleArt(j)){j.ready=true;if(artObserver)artObserver.unobserve(j.box[0])}});
  var ready=artJobs.filter(function(j){return j.ready&&!j.running&&!j.done&&(j.priority>0||visibleArt(j))&&(page!=='pick'||j.priority>0)}).sort(function(a,b){return b.priority-a.priority});
  var limit=1;
@@ -1550,7 +1552,7 @@ function installHome(){
  function route(c){return media(c)+'/'+c.id}
  function api(path,n,cb,editorial,priority,alive){
  var epoch=gen;
- catalog136.request(path,n,function(x,how){if(!dead&&epoch===gen){cb(x)}},editorial,priority,function(){return !dead&&epoch===gen&&(!alive||alive())},function(){return canWork66()&&(priority||!heroBusy66&&!metaRunning66&&!cloudBusy66&&!dualBusy66)});
+ catalog136.request(path,n,function(x,how){if(!dead&&epoch===gen){cb(x)}},editorial,priority,function(){return !dead&&epoch===gen&&(!alive||alive())},function(){return canWork66()&&(page==='pick'?priority==='taste':(priority!=='taste'&&(priority||!heroBusy66&&!metaRunning66&&!cloudBusy66&&!dualBusy66)))});
  }
  function imageManifest(path,cb,alive){api(path,1,cb,false,true,alive)}
  function valid(c){return c&&c.id&&name(c)&&(typeof c.id==='number'||typeof c.id==='string')}
@@ -2734,7 +2736,7 @@ function installHome(){
  var known={};pool.forEach(function(c){known[key(c)]=1});
  values(x).forEach(function(c){if(!known[key(c)]){known[key(c)]=1;pool.push(c)}});
  if(!--remaining)finish();
- });
+ },false,'taste',function(){return page==='pick'});
  });
  setTimeout(finish,850);
  }
@@ -2864,7 +2866,7 @@ function installHome(){
  btn(head,'Назад',function(){settingsFocus='credits';draw('system')});el('h2','',head,'История VHS');
  var control=btn(head,'Пауза',function(){if(roll[0].scrollTop+roll[0].clientHeight>=roll[0].scrollHeight-2)roll[0].scrollTop=0;creditsPaused56=!creditsPaused56;control.text(creditsPaused56?'Продолжить':'Пауза')},'creditsPause56');
  var roll=el('div','creditsRoll56',frame).attr({'aria-label':'История обновлений','tabindex':'0'}),body=el('div','creditsBody56',roll);
- var releases=[['0.6.9.1','Запуск','Устранено преждевременное сообщение об ошибке каталога.'],['0.6.9','Стабилизация','Сохранение сцены при входе в меню, баланс фактических показов, компактные награды и рейтинги, мобильная компоновка и возрастная маркировка.'],['0.6.8','Равновесие','Плотнее награды, буквенные рейтинги, резерв географии.'],['0.6.7','Баланс и награды','Компактные рейтинги, награды по вместимости, короткое окно географии.'],['0.6.6','Бережная загрузка','Витрина первой, полки по требованию, пауза в плеере, журнал реальных показов.'],['0.6.5','Стабильность','Оптимизация запросов, полок и изображений; единый ряд рейтингов.'],['0.6.4','Витрина','До пяти строк описания, компактные рейтинги, обновление наград во всех темах.'],['0.6.3.5','Hotfix','Основа 0.6.2, новая графика наград, изоляция ошибок метаданных.'],['0.6.2','Cinema Awards refinement','Адаптивные награды, подписи, рейтинги и советская классика.'],['0.6.1','Cinema Awards','Награды и номинации, IMDb, КП, RT и Metacritic, три оформления, кеш метаданных и компактные индикаторы кадров.'],['0.6.0','Цельная витрина','Предзагрузка кадра и логотипа, единая смена сцены, витрина в простое, удаление эксперимента с видео, упрощение настроек.'],['0.5.9','Stability','Ограничение фоновых задач, защита таймеров и сетевых обработчиков, освобождение изображений, диагностика очереди.'],['0.5.8','Российская афиша','Российская афиша, баланс витрины, премьеры, контроль 4K, оригинальные логотипы и положение кнопки.'],['0.5.7','Cinema Repair','Защита таймера витрины, адаптивный заголовок, стеклянные индикаторы и кнопка.'],['0.5.6','Dual Cinema','Два независимых источника, экспериментальная живая витрина, история версий, тематическая прокрутка.'],['0.5.5','Личный каталог','Бесплатные списки Lampa, уточнение расчёта POINTS, настройки полок.'],['0.5.4','Профиль','Короткометражки, мини-сериалы, диагностика библиотеки и минут.'],['0.5.3','Связь с Lampa','Работа над статусами и прокруткой, сохранение персонального вкуса.'],['0.4.2','Графика','Шрифты, собственные темы, настройка полок.'],['0.3.4','Самостоятельность','Работа над самостоятельным каталогом VHS и отказом от сторонней главной.'],['0.2.x','Киноафиша','4K-витрина, выбор кадров и экспериментальные темы.'],['0.1.x','Видеопрокат','Три оформления, кассеты, очки, персональная подборка.'],['0.0.x','Video Home Shelf','Первая домашняя видеополка.']];
+ var releases=[['0.6.9.2','Кассеты','Приоритет обложек при настройке вкуса и диагностика версии.'],['0.6.9.1','Запуск','Устранено преждевременное сообщение об ошибке каталога.'],['0.6.9','Стабилизация','Сохранение сцены при входе в меню, баланс фактических показов, компактные награды и рейтинги, мобильная компоновка и возрастная маркировка.'],['0.6.8','Равновесие','Плотнее награды, буквенные рейтинги, резерв географии.'],['0.6.7','Баланс и награды','Компактные рейтинги, награды по вместимости, короткое окно географии.'],['0.6.6','Бережная загрузка','Витрина первой, полки по требованию, пауза в плеере, журнал реальных показов.'],['0.6.5','Стабильность','Оптимизация запросов, полок и изображений; единый ряд рейтингов.'],['0.6.4','Витрина','До пяти строк описания, компактные рейтинги, обновление наград во всех темах.'],['0.6.3.5','Hotfix','Основа 0.6.2, новая графика наград, изоляция ошибок метаданных.'],['0.6.2','Cinema Awards refinement','Адаптивные награды, подписи, рейтинги и советская классика.'],['0.6.1','Cinema Awards','Награды и номинации, IMDb, КП, RT и Metacritic, три оформления, кеш метаданных и компактные индикаторы кадров.'],['0.6.0','Цельная витрина','Предзагрузка кадра и логотипа, единая смена сцены, витрина в простое, удаление эксперимента с видео, упрощение настроек.'],['0.5.9','Stability','Ограничение фоновых задач, защита таймеров и сетевых обработчиков, освобождение изображений, диагностика очереди.'],['0.5.8','Российская афиша','Российская афиша, баланс витрины, премьеры, контроль 4K, оригинальные логотипы и положение кнопки.'],['0.5.7','Cinema Repair','Защита таймера витрины, адаптивный заголовок, стеклянные индикаторы и кнопка.'],['0.5.6','Dual Cinema','Два независимых источника, экспериментальная живая витрина, история версий, тематическая прокрутка.'],['0.5.5','Личный каталог','Бесплатные списки Lampa, уточнение расчёта POINTS, настройки полок.'],['0.5.4','Профиль','Короткометражки, мини-сериалы, диагностика библиотеки и минут.'],['0.5.3','Связь с Lampa','Работа над статусами и прокруткой, сохранение персонального вкуса.'],['0.4.2','Графика','Шрифты, собственные темы, настройка полок.'],['0.3.4','Самостоятельность','Работа над самостоятельным каталогом VHS и отказом от сторонней главной.'],['0.2.x','Киноафиша','4K-витрина, выбор кадров и экспериментальные темы.'],['0.1.x','Видеопрокат','Три оформления, кассеты, очки, персональная подборка.'],['0.0.x','Video Home Shelf','Первая домашняя видеополка.']];
  releases.forEach(function(v){var card=el('article','creditsEntry56',body);el('small','',card,v[0]);el('h3','',card,v[1]);el('p','',card,v[2])});
  creditsPaused56=false;creditsTimer56=setInterval(function(){if(!active||d.hidden||creditsPaused56)return;var e=roll[0];if(e.scrollTop+e.clientHeight>=e.scrollHeight-2){creditsPaused56=true;control.text('Сначала');return}e.scrollTop+=1},35);
  roll.on('wheel touchstart',function(){creditsPaused56=true;control.text('Продолжить')});
@@ -2959,10 +2961,10 @@ function installHome(){
  el('p','sub98 nativePoints51',parent,'Lampa · '+nativeMinutes51+' мин по таймкодам'+(estimatedMinutes51?' · '+estimatedMinutes51+' мин по истории и отметкам (оценка)':'')+(unknownRuntime52?' · без длительности: '+unknownRuntime52:''));
  }
 
- function parkKey69(){return [theme,gen,accountScope54(),!!(L.Account&&L.Account.Permit&&L.Account.Permit.child_small),railChoices().join('|'),voteCount()].join('~')}
+ function parkKey69(){return [theme,gen,accountScope54(),!!(L.Account&&L.Account.Permit&&L.Account.Permit.child_small),railChoices().join('|')].join('~')}
  function discardPark69(){if(!parked69)return;parked69.nodes.remove();parked69=null}
  function draw(to){
- if(page==='home'&&to!=='home'&&to!=='pick'&&r.find('.hero86').length){
+ if(page==='home'&&to!=='home'&&r.find('.hero86').length){
  if(cancelScene60)cancelScene60();if(cancelHero){cancelHero();cancelHero=null}if(frameReady66&&frameReady66.cancel)frameReady66.cancel();frameReady66=null;
  if(activeMeta65)activeMeta65.pause66();clearInterval(clock);clock=0;
  discardPark69();parked69={key:parkKey69(),scroll:r[0].scrollTop,nodes:r.children().detach(),relayout:heroRelayout,resume:heroResume66,tick:heroTick69,meta:activeMeta65,shelf:shelfWake66,frame:firstFrame66,url:heroURL,last:last};
@@ -2980,7 +2982,7 @@ function installHome(){
  var prev=page,side=last&&$(last).hasClass('no95'),yes=last&&$(last).hasClass('primary')&&prev==='pick';
  if(cancelColor)cancelColor();if(cancelHero){cancelHero();cancelHero=null}clearInterval(clock);clock=0;page=to;if(to!=='home'){heroRelayout=null;heroURL='';syncHead()}
  if(to==='pick'){
- r.find('.pick86').remove();sweepArt();artJobs.forEach(function(j){if(j.running&&!j.priority)removeArt(j,true)});r.css('overflow','hidden');discover();
+ r.find('.pick86').remove();sweepArt();artJobs.forEach(function(j){if(j.running&&!j.priority)removeArt(j,true)});r[0].scrollTop=0;r.css('overflow','hidden');discover();artSoon();
  last=r.find(prev==='pick'&&side?'.no95':yes?'.actions95 .primary':'.done95')[0]||r.find('.actions95 button')[0];focus();return;
  }
  r.css('overflow','').empty().attr('data-v',theme);
